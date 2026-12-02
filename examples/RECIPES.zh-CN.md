@@ -11,7 +11,7 @@ pwsh -NoProfile -File .\examples\Preview-KitDemo.ps1
 .\examples\Preview-KitDemo.ps1 -InputPath '.\input\插画 01.png' -OutputDirectory '.\output\离线 计划' -ShowJson
 ```
 
-它调用 `Validate-KitConfig.ps1 -Json` 和 `Upscale.ps1 -DryRun`，只读取本地配置和输入路径，不创建预览的输出目录。即使机器未安装模型或断网，仍可查看本机程序路径、预设、参数映射和预计输出。ComfyUI 使用示例地址 `http://127.0.0.1:8188`，离线演示期间不会连接。
+它调用 `Validate-KitConfig.ps1 -Json` 和 `Upscale.ps1 -DryRun`，只读取本地配置和输入路径。`-OutputDirectory` 用于拼出计划中的目标，`-ShowJson` 打印完整配置报告和各计划。即使机器未安装模型或断网，仍可查看本机程序路径、预设、参数映射和预计输出。ComfyUI 在计划中使用示例地址 `http://127.0.0.1:8188`。
 
 ## 1. 二次元插画和 Galgame CG，快速 2×
 
@@ -98,4 +98,4 @@ pwsh -NoProfile -STA -File .\ImageComparator.ps1 -ManifestPath '.\temp\对比 2x
 
 GUI 可把不同目录的图加入同一队列。先以 2× 跑一轮，再改模型并重新排队。比较线稿用分割线和 200%/400%，比较人物用 ROI 放大发丝和眼睛。独立对比器也可启动后用按钮选原图和添加结果。
 
-Benchmark 会生成合成测试集或读取 `-TestSetDir` 中已有清单。查看 CSV 中的 `Status`、`ExactSizeMatch` 和 `AlignmentPolicy`，再用对比器选相同样本。Magpie 默认跳过，加 `-IncludeMagpie` 后需要桌面从头到尾保持可交互。ComfyUI 可以在 `-Backends` 中加入 `comfyui_swinir`、`comfyui_hat`（4×）、`comfyui_apisr`、`comfyui_usdu` 和 `comfyui_supir`。生成式精修要结合脸部、文字和纹理对照理解 PSNR/SSIM。[Benchmark 指南](../docs/Benchmark-Guide.md)
+Benchmark 会生成合成测试集或读取 `-TestSetDir` 中已有清单。查看 CSV 中的 `Status`、`ExactSizeMatch` 和 `AlignmentPolicy`，尺寸不一致时可从该样本的 `LogFile` 查看参考尺寸和实际输出尺寸，再用对比器选相同样本。Magpie 默认跳过，加 `-IncludeMagpie` 后需要桌面从头到尾保持可交互。ComfyUI 可以在 `-Backends` 中加入 `comfyui_swinir`、`comfyui_hat`（4×）、`comfyui_apisr`、`comfyui_usdu` 和 `comfyui_supir`。生成式精修要结合脸部、文字和纹理对照理解 PSNR/SSIM。[Benchmark 指南](../docs/Benchmark-Guide.md)

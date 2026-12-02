@@ -28,7 +28,7 @@ ImageUpscaleKit 是面向 Windows 的便携图片超分工具。一个 GUI 和�
 
 ### 安装版本策略
 
-`versions.json` 记录四个本地安装包的版本、下载地址和 SHA-256。默认 `fixed`，固定版本的下载包和本地 ZIP 都要通过清单校验。更新固定版本时同步更新 `version`、`url`、`archive` 和经过核对的 `sha256`。选择 `latest` 时，从 GitHub Releases 按 `asset_pattern` 找包，新包须有发布 API 提供的 SHA-256，匹配不唯一或摘要不符会终止安装。仅 Magpie 项默认允许预览版。
+`versions.json` 记录四个本地安装包的版本、下载地址和 SHA-256。默认 `fixed`，固定版本的下载包和本地 ZIP 都要通过清单校验。更新固定版本时同步更新 `version`、`url`、`archive` 和经过核对的 `sha256`。选择 `latest` 时，从 GitHub Releases 按 `asset_pattern` 找包。匹配固定包时复用清单摘要，其他包须有发布 API 提供的 SHA-256。匹配不唯一或摘要不符会终止该后端的安装。仅 Magpie 项默认允许预览版。
 
 安装器在替换已有包时保留备份。Magpie 会保留原配置和额外 HLSL 文件。升级 Magpie 前关闭正在使用的便携实例。已持有固定版 ZIP 时，可运行 `pwsh -NoProfile -File .\Setup-RealCUGAN.ps1 -LocalArchive 'D:\下载\realcugan.zip'`。
 
@@ -63,7 +63,7 @@ ComfyUI 需独立安装。GUI 中切换到 `comfyui`，输入已运行实例的 
 .\Upscale.ps1 -Engine comfyui -InputPath '.\input\插画 01.png' -ComfyPreset apisr_2x -ComfyEndpoint 'http://127.0.0.1:8188'
 ```
 
-`-OutputPath` 省略时按引擎生成相邻的输出文件或目录。Anime4KCPP 的 `-AcBatchSize` 为 1–256，控制每个原生进程收到的图数。两个 Vulkan 后端可用 `-Tile`、`-Gpu`、`-Threads`、`-Format` 和 `-Tta`。ComfyUI 的倍率、自定义节点参数和权重名称通过映射支持的 `-ComfyParamsJson` 键传入。
+`-OutputPath` 省略时按引擎生成相邻的输出文件或目录。Anime4KCPP 的 `-AcBatchSize` 为 1–256，控制每个原生进程收到的图数。两个 Vulkan 后端可用 `-Tile`、`-Gpu`、`-Threads`、`-Format` 和 `-Tta`，NCNN 另支持 `-NoTta`。ComfyUI 的倍率、自定义节点参数和权重名称通过映射支持的 `-ComfyParamsJson` 键传入。使用本机配置中的实例时，可用 `-ComfyInstance` 选取实例。
 
 ### Magpie 模式与隔离
 
@@ -80,8 +80,8 @@ pwsh -NoProfile -File .\examples\Preview-KitDemo.ps1
 ```
 
 - **`-DryRun`** 枚举现有输入，输出 JSON 计划。计划包括配置来源、目标文件、原生参数或 ComfyUI 工作流映射。可以在未安装引擎时使用，运行时才启动程序、建目录或请求服务。
-- **`Validate-KitConfig.ps1`** 检查共享配置、本机配置或模板、版本清单、Magpie 模式、ComfyUI 工作流及映射。报告包含文件、字段、严重级别和问题代码。退出码 `0` 表示通过，`1` 表示有错误，`2` 表示严格模式下仅有警告。用 `pwsh -File` 可独立获取退出码。
-- **`Preview-KitDemo.ps1`** 用仓库自带的小样图展示全部引擎和多个预设。只调用以上两个离线入口，输出到终端。用户可自行添加 `-InputPath` 和 `-ShowJson`。
+- **`Validate-KitConfig.ps1`** 检查共享配置、可用的本机配置或模板、版本清单、Magpie 模式、ComfyUI 预设、工作流及映射。报告包含文件、字段、严重级别和问题代码。退出码 `0` 表示通过，`1` 表示有错误，`2` 表示严格模式下仅有警告。用 `pwsh -File` 可独立获取退出码。
+- **`examples/Preview-KitDemo.ps1`** 用仓库自带的样图展示全部引擎和多个预设。可用 `-InputPath` 指定图片或目录，用 `-OutputDirectory` 指定计划中的目标根目录，用 `-ShowJson` 打印完整配置报告和计划。
 
 ## 对比器、基准评测与模型管理
 
@@ -97,7 +97,7 @@ pwsh -NoProfile -STA -File .\ImageComparator.ps1 -ManifestPath '.\temp\比较 2x
 Get-IUKModelStatus -ComfyInstallDir 'D:\AI\ComfyUI XPU'
 ```
 
-运行日志通常位于 `logs/`，脚本日志采用 UTC 时间、级别和组件前缀，使用 UTF-8 无 BOM。Benchmark 的逐次日志位于指定评测目录的 `logs/`。若出现非零退出码、缺失或不完整的图片，先查看报错标出的日志与输入路径。输出经临时路径核验后发布，按图保存已完成结果。
+运行日志通常位于 `logs/`，脚本日志采用 UTC 时间、级别和组件前缀，使用 UTF-8 无 BOM。Benchmark 的逐次日志位于评测目录的 `logs/`。结果与参考图尺寸不一致时，日志会记录两组尺寸和对齐方式。若出现非零退出码、缺失或不完整的图片，先查看报错标出的日志与输入路径。输出经临时路径核验后发布，按图保存已完成结果。
 
 ## 目录
 
@@ -118,4 +118,4 @@ ImageUpscaleKit/
 └─ docs/ / examples/ / HANDOFF.md             进阶指南、场景配方和开发交接
 ```
 
-[三分钟速查](QUICKSTART.txt) · [场景配方](examples/RECIPES.zh-CN.md) · [Benchmark 指南](docs/Benchmark-Guide.md) · [SwinIR、HAT 和 Real-CUGAN 指南](docs/SwinIR-HAT-RealCUGAN-Guide.md) · [USDU 与 SUPIR 指南](docs/USDU-SUPIR-Guide.md)
+[三分钟速查](QUICKSTART.txt) · [场景配方](examples/RECIPES.zh-CN.md) · [Benchmark 指南](docs/Benchmark-Guide.md) · [SwinIR、HAT 和 Real-CUGAN 指南](docs/SwinIR-HAT-RealCUGAN-Guide.md) · [USDU 与 SUPIR 指南](docs/USDU-SUPIR-Guide.md) · [v5 更新日志](CHANGELOG-v5.md)

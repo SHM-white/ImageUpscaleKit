@@ -1,26 +1,38 @@
 using System;
+using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
+using System.Threading;
 
 namespace ImageUpscaleKit.Execution
 {
     public sealed class IukAsyncProcessRunner : IDisposable
     {
+        private const int OutputDrainTimeoutMs = 3000;
+        private const int DisposeWaitMs = 2000;
+        private readonly object _gate = new object();
         private readonly Process _process;
         private readonly ConcurrentQueue<string> _lines = new ConcurrentQueue<string>();
-        private readonly Stopwatch _sw = new Stopwatch();
-        private bool _flushed;
+        private readonly Stopwatch _elapsed = new Stopwatch();
+        private readonly Stopwatch _outputDrain = new Stopwatch();
+        private int _openStreams = 2;
+        private int _exitCode = -1;
+        private bool _wasKilled;
+        private bool _completed;
         private bool _disposed;
 
-        public bool WasKilled { get; private set; }
-        public int ProcessId { get; private set; }
+        public bool WasKilled { get { lock (_gate) return _wasKilled; } }
+        public int ProcessId { get; }
 
-        public IukAsyncProcessRunner(string fileName, System.Collections.IEnumerable arguments, string workingDirectory = null)
+        public IukAsyncProcessRunner(string fileName, IEnumerable arguments, string workingDirectory = null)
         {
             if (string.IsNullOrWhiteSpace(fileName))
                 throw new ArgumentException("Executable path is required.", nameof(fileName));
+            if (arguments is string)
+                throw new ArgumentException("Supply individual arguments, not a command line string.", nameof(arguments));
 
             var psi = new ProcessStartInfo
             {
@@ -44,112 +56,195 @@ namespace ImageUpscaleKit.Execution
                 }
             }
 
-            _process = new Process { StartInfo = psi, EnableRaisingEvents = true };
-            _process.OutputDataReceived += (sender, e) =>
+            _process = new Process { StartInfo = psi };
+            _process.OutputDataReceived += OnOutput;
+            _process.ErrorDataReceived += OnError;
+            bool started = false;
+            try
             {
-                if (e.Data != null)
-                    _lines.Enqueue(e.Data);
-            };
-            _process.ErrorDataReceived += (sender, e) =>
+                _elapsed.Start();
+                started = _process.Start();
+                if (!started)
+                    throw new InvalidOperationException("Failed to start process: " + fileName);
+
+                ProcessId = _process.Id;
+                _process.BeginOutputReadLine();
+                _process.BeginErrorReadLine();
+            }
+            catch
             {
-                if (e.Data != null)
-                    _lines.Enqueue("[ERR] " + e.Data);
-            };
+                try
+                {
+                    if (started && TryKillTree())
+                        _process.WaitForExit(DisposeWaitMs);
+                }
+                finally
+                {
+                    CloseProcess();
+                }
+                throw;
+            }
+        }
 
-            _sw.Start();
-            if (!_process.Start())
-                throw new InvalidOperationException("Failed to start process: " + fileName);
+        private void OnOutput(object sender, DataReceivedEventArgs e)
+        {
+            if (e.Data == null)
+                Interlocked.Decrement(ref _openStreams);
+            else
+                _lines.Enqueue(e.Data);
+        }
 
-            ProcessId = _process.Id;
-            _process.BeginOutputReadLine();
-            _process.BeginErrorReadLine();
+        private void OnError(object sender, DataReceivedEventArgs e)
+        {
+            if (e.Data == null)
+                Interlocked.Decrement(ref _openStreams);
+            else
+                _lines.Enqueue("[ERR] " + e.Data);
         }
 
         public bool HasExited
         {
-            get
-            {
-                if (_disposed)
-                    return true;
-                if (!_process.HasExited)
-                    return false;
-                if (!_flushed)
-                {
-                    // WaitForExit() with no args flushes async stdout/stderr callbacks.
-                    _process.WaitForExit();
-                    _sw.Stop();
-                    _flushed = true;
-                }
-                return true;
-            }
+            get { lock (_gate) return PollCompletion(); }
         }
 
         public int ExitCode
         {
-            get
-            {
-                if (!HasExited)
-                    return -1;
-                return _process.ExitCode;
-            }
+            get { lock (_gate) return PollCompletion() ? _exitCode : -1; }
         }
 
         public long ElapsedMilliseconds
         {
-            get { return _sw.ElapsedMilliseconds; }
+            get { lock (_gate) return _elapsed.ElapsedMilliseconds; }
+        }
+
+        private bool PollCompletion()
+        {
+            if (_completed || _disposed)
+                return true;
+            if (!_process.HasExited)
+                return false;
+
+            if (!_outputDrain.IsRunning)
+            {
+                _elapsed.Stop();
+                _exitCode = _process.ExitCode;
+                _outputDrain.Start();
+            }
+
+            if (Volatile.Read(ref _openStreams) == 0)
+            {
+                // Both EOF callbacks have arrived. Complete the async readers before the final drain.
+                _process.WaitForExit();
+            }
+            else if (_outputDrain.ElapsedMilliseconds < OutputDrainTimeoutMs)
+            {
+                return false;
+            }
+            else
+            {
+                // A surviving descendant can still own an inherited pipe after the root exits.
+                _lines.Enqueue("[WARN] Timed out draining process output after exit; output may be incomplete.");
+            }
+
+            CloseProcess();
+            _completed = true;
+            return true;
         }
 
         public string[] DrainOutput()
         {
             var list = new List<string>();
-            string line;
-            while (_lines.TryDequeue(out line))
-            {
+            // A producer can continue writing while the UI polls, so drain only this snapshot.
+            for (int remaining = _lines.Count; remaining > 0 && _lines.TryDequeue(out string line); remaining--)
                 list.Add(line);
-            }
             return list.ToArray();
         }
 
         public void KillTree()
         {
-            if (_disposed)
-                return;
-            WasKilled = true;
+            lock (_gate)
+            {
+                if (!_disposed && !_completed && !_wasKilled)
+                    _wasKilled = TryKillTree();
+            }
+        }
+
+        private bool TryKillTree()
+        {
+            if (_process.HasExited)
+                return false;
+
             try
             {
-                if (!_process.HasExited)
+                _process.Kill(entireProcessTree: true);
+                return true;
+            }
+            catch (InvalidOperationException) when (_process.HasExited)
+            {
+                return false;
+            }
+            catch (Exception ex) when (ex is NotSupportedException || ex is Win32Exception || ex is AggregateException)
+            {
+                _lines.Enqueue("[WARN] Could not terminate the entire process tree: " + ex.Message);
+                try
                 {
-                    _process.Kill(true);
-                    _process.WaitForExit(3000);
+                    if (!_process.HasExited)
+                        _process.Kill();
+                    return true;
+                }
+                catch (InvalidOperationException) when (_process.HasExited)
+                {
+                    return true;
+                }
+                catch (Win32Exception fallbackError)
+                {
+                    _lines.Enqueue("[ERR] Could not terminate the root process: " + fallbackError.Message);
+                    return false;
                 }
             }
-            catch
-            {
-                // Best effort process tree termination.
-            }
-            finally
-            {
-                _sw.Stop();
-            }
+        }
+
+        private void CloseProcess()
+        {
+            _process.OutputDataReceived -= OnOutput;
+            _process.ErrorDataReceived -= OnError;
+            _process.Dispose();
         }
 
         public void Dispose()
         {
-            if (_disposed)
-                return;
-            _disposed = true;
-            try
+            lock (_gate)
             {
-                if (!_process.HasExited)
+                if (_disposed)
+                    return;
+
+                try
                 {
-                    _process.Kill(true);
-                    _process.WaitForExit(2000);
+                    if (!_completed)
+                    {
+                        if (!_process.HasExited)
+                        {
+                            if (!_wasKilled)
+                                _wasKilled = TryKillTree();
+                            if (_wasKilled)
+                                _process.WaitForExit(DisposeWaitMs);
+                        }
+                        if (_process.HasExited)
+                        {
+                            _exitCode = _process.ExitCode;
+                            if (Volatile.Read(ref _openStreams) == 0)
+                                _process.WaitForExit();
+                        }
+                    }
+                }
+                finally
+                {
+                    _elapsed.Stop();
+                    if (!_completed)
+                        CloseProcess();
+                    _disposed = true;
                 }
             }
-            catch
-            {
-            }
-            _process.Dispose();
         }
     }
 }

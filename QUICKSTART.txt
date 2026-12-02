@@ -4,7 +4,8 @@ ImageUpscaleKit 三分钟速查
 1. 首次安装
    在 Windows 安装 PowerShell 7。双击 Setup.cmd 安装四个本地后端。
    只装一个示例：在项目根目录的 pwsh 中运行 .\Setup.cmd -Engine anime4kcpp
-   可选 ncnn、anime4kcpp、realcugan、magpie。ComfyUI 单独安装或连已有服务。
+   -Engine 可选 all、ncnn、anime4kcpp、realcugan、magpie，默认 all。
+   ComfyUI 单独安装或连接已有服务。
 
 2. 一键 GUI
    双击 Run-GUI.cmd。拖入图片或文件夹 → 选引擎和预设 → 选输出 → 开始处理。
@@ -17,13 +18,14 @@ ImageUpscaleKit 三分钟速查
    .\Upscale.ps1 -Engine ncnn -InputPath '.\input' -Model realesrgan-x4plus-anime -Scale 4
    .\Upscale.ps1 -Engine realcugan -InputPath '.\input\插画 01.png' -Scale 2 -NoiseLevel 0
    .\Upscale.ps1 -Engine magpie -InputPath '.\input\插画 01.png' -MagpiePreset 'Lanczos x2'
-   .\Upscale.ps1 -Engine comfyui -InputPath '.\input\插画 01.png' -ComfyPreset apisr_2x
+   .\Upscale.ps1 -Engine comfyui -InputPath '.\input\插画 01.png' -ComfyPreset apisr_2x -ComfyEndpoint 'http://127.0.0.1:8188'
    单图可加 -OutputPath '.\output\超分 01.png'，目录输入指定输出目录。
 
 4. 不装引擎也能看离线计划
    .\Upscale.ps1 -DryRun -Engine anime4kcpp -InputPath '.\examples\预览 样图.png'
    pwsh -NoProfile -File .\examples\Preview-KitDemo.ps1
    GUI 的「预览离线命令」可复制当前队列项的命令。预览只读并打印计划。
+   示例可用 -InputPath 和 -OutputDirectory 指定路径，-ShowJson 显示完整配置报告和计划。
 
 5. 校验配置
    pwsh -NoProfile -File .\Validate-KitConfig.ps1
@@ -37,3 +39,4 @@ ImageUpscaleKit 三分钟速查
 
 常用入口：GUI「权重/模型管理」、独立 ImageComparator.ps1、Benchmark.ps1。
 配方：examples\RECIPES.zh-CN.md。失败时从终端报错给出的日志路径开始排查。
+版本变更见 CHANGELOG-v5.md。

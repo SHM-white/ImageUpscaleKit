@@ -38,9 +38,10 @@ pwsh -NoProfile -STA -File .\ImageComparator.ps1 -ManifestPath '.\temp\对比 2x
 
 ## 三、指标口径与公平性说明
 
-1. **统一色彩空间与尺寸对齐（`src/ImageMetrics.cs`）**：
+1. **统一色彩空间与尺寸对齐（`src/ImageMetrics.cs`）**
    - 所有 PSNR_Y 与 Wang et al. (2004) 11×11 高斯窗 SSIM_Y 均在 **sRGB BT.601 Y 分量**上计算。
-   - 若某后端输出尺寸与参考原图不完全一致（例如 Magpie 窗口截图或非整数倍率输出），先通过高精度双三次（`HighQualityBicubic`）对齐至参考原图尺寸并在报告中标记 `bicubic_aligned_to_hr`。
+   - 输出与参考图尺寸不一致时，指标计算前用 `HighQualityBicubic` 将输出对齐至参考图。CSV 将 `ExactSizeMatch` 标为 `False`，将 `AlignmentPolicy` 标为 `bicubic_aligned_to_hr`。逐次日志记录参考图和输出的实际尺寸。
+   - MSE 为零的通道返回正无穷 PSNR，CSV 和 Markdown 沿用 99.99 dB 的导出约定。Y 通道完全相同时 SSIM 为 1。
 2. **冷启动与连续推理耗时分离**：
    - 每个可用后端先执行第 1 张图像作为 **`ColdStartMs`**。失败时记录 `ColdStartError` 和 `ColdStartLog`，仍可继续评测。随后从第 1 张开始记录逐图耗时，**`WarmAvgMs`** 只汇总成功样本。本地 CLI 每张仍启动独立进程，ComfyUI 服务可能已加载权重。耗时包含入口和暂存开销。
 3. **生成式超分（USDU / SUPIR）评价提示**：

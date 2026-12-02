@@ -7,9 +7,9 @@
 1. **Real-CUGAN（独立 NCNN Vulkan 二进制）**
    - 来源：https://github.com/nihui/realcugan-ncnn-vulkan （发布版本 `20220728`，MIT 许可）
    - 运行在 Vulkan API 上，**Intel Arc B580、AMD、NVIDIA 均可开箱即用，无需 CUDA/PyTorch/ComfyUI**。
-   - 一键安装：`Setup.cmd -Engine realcugan` 或 `pwsh -NoProfile -File .\Setup-RealCUGAN.ps1`（自动校验安装包 SHA-256）。
+   - 在项目根目录运行 `.\Setup.cmd -Engine realcugan` 或 `pwsh -NoProfile -File .\Setup-RealCUGAN.ps1`。安装器会自动校验安装包 SHA-256。
    - `models-se` 的 2× 支持 `-1/0/1/2/3`，3×/4× 支持 `-1/0/3`。`models-pro` 的 2×/3× 支持 `-1/0/3`。`models-nose` 仅支持 2× 和 `-1`。可照抄的组合见 [中文场景配方](../examples/RECIPES.zh-CN.md#2-real-cugan-降噪与倍率权衡)。
-   - 为避免原生命令行在含中文/空格路径下读取失败，脚本自动通过 `temp/realcugan-job-*` 英文临时文件桥接，并支持 `.bmp`/`.tif` 输入自动转码。
+   - 为兼容中文和空格路径，原生程序通过 ASCII 相对路径读写 `temp/realcugan-job-*`。BMP 和 TIFF 输入会先转换为 PNG。
 
 2. **SwinIR 与 HAT（复用 ComfyUI 原生 `spandrel` 节点）**
    - 来源项目：

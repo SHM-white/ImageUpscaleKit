@@ -1,3 +1,4 @@
+#Requires -Version 7.0
 <#
 .SYNOPSIS
     离线查看 ImageUpscaleKit 的配置检查报告和五个引擎的执行计划。
@@ -5,11 +6,13 @@
     由用户自行决定何时运行。此脚本只调用 Validate-KitConfig.ps1 -Json
     和 Upscale.ps1 -DryRun。它只读本地配置和输入路径，输出打印到终端。
     示例输出路径只展示在计划中。无需安装后端、启动 Magpie 或连接 ComfyUI。
+    -ShowJson 另行打印完整的配置报告和每个执行计划。
 .EXAMPLE
     pwsh -NoProfile -File .\examples\Preview-KitDemo.ps1
 .EXAMPLE
     .\examples\Preview-KitDemo.ps1 -InputPath '.\input\我的 插画.png' -ShowJson
 #>
+[CmdletBinding()]
 param(
     [string]$InputPath = (Join-Path $PSScriptRoot '预览 样图.png'),
     [string]$OutputDirectory = (Join-Path (Split-Path -Parent $PSScriptRoot) 'output\离线 演示'),
@@ -40,6 +43,7 @@ $validationCode = $LASTEXITCODE
 $report = ConvertFrom-Json -InputObject $validationJson
 Write-Host ("配置校验退出码 {0}，文件 {1} 个，错误 {2} 项，警告 {3} 项。" -f $validationCode, $report.filesChecked.Count, $report.errorCount, $report.warningCount)
 if ($report.issues.Count) { $report.issues | Format-Table severity, file, field, message -AutoSize -Wrap | Out-Host }
+if ($ShowJson) { $validationJson | Out-Host }
 
 $failed = 0
 foreach ($scene in $scenes) {
@@ -57,6 +61,11 @@ foreach ($scene in $scenes) {
             预计输出 = $plan.outputPath
             图片数 = $plan.files.Count
             示例结果 = $plan.files[0].output
+            后端 = switch ($plan.engine) {
+                'comfyui' { $plan.invocation.endpoint }
+                'magpie' { $plan.invocation.executableSource }
+                default { $plan.invocation.executable }
+            }
             本地程序已安装 = if ($plan.invocation.PSObject.Properties['installed']) { $plan.invocation.installed } else { '不探测服务' }
         } | Format-List | Out-Host
         if ($ShowJson) { $json | Out-Host }
@@ -67,3 +76,4 @@ foreach ($scene in $scenes) {
 }
 
 if ($validationCode -ne 0 -or $failed) { exit 1 }
+exit 0

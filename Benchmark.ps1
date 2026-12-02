@@ -312,10 +312,14 @@ try {
                 $elapsedMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 1)
                 $outRes = Get-IUKImageSize $attemptOut
                 $m = [ImageUpscaleKit.Metrics.ImageMetricsCalculator]::CompareFiles([string]$it.hr_path, $attemptOut)
+                if (-not $m.ExactSizeMatch) {
+                    $alignment = "输出 $($m.TestWidth)x$($m.TestHeight)，参考 $($m.RefWidth)x$($m.RefHeight)。指标按 $($m.AlignmentPolicy) 计算。"
+                    Write-IUKRunLog $itemLog 'benchmark' $alignment 'WARN'
+                }
                 Publish-IUKImageFile $attemptOut $destOut
 
-                $pyVal = if ([double]::IsInfinity($m.PsnrY)) { 99.99 } else { [math]::Round($m.PsnrY, 3) }
-                $prVal = if ([double]::IsInfinity($m.PsnrRgb)) { 99.99 } else { [math]::Round($m.PsnrRgb, 3) }
+                $pyVal = if ([double]::IsPositiveInfinity($m.PsnrY)) { 99.99 } else { [math]::Round($m.PsnrY, 3) }
+                $prVal = if ([double]::IsPositiveInfinity($m.PsnrRgb)) { 99.99 } else { [math]::Round($m.PsnrRgb, 3) }
                 $ssVal = [math]::Round($m.SsimY, 4)
 
                 [void]$warmTimes.Add($elapsedMs)
@@ -407,6 +411,7 @@ $md = [System.Collections.Generic.List[string]]::new()
 [void]$md.Add("- **目标倍率**：${Scale}x")
 [void]$md.Add("- **本机 GPU**：$gpuSummary")
 [void]$md.Add('- **色彩空间与对齐策略**：`sRGB_BT601_Y`；尺寸精确匹配时直接计算，否则先 `HighQualityBicubic` 对齐至参考原图 (`bicubic_aligned_to_hr`)。')
+[void]$md.Add('- **零误差**：C# 将相应通道的 PSNR 记为正无穷，报告保留 99.99 dB 的数值约定。')
 [void]$md.Add("")
 [void]$md.Add("## 一、后端总览（冷启动与连续推理分离）")
 [void]$md.Add("")
@@ -427,7 +432,8 @@ foreach ($r in ($records | Where-Object { $_.Status -ne 'Skipped' })) {
     [void]$md.Add("| $($r.Category) | $($r.ImageFile) | $($r.Backend) | $($r.InputResolution)->$($r.OutputResolution) | $($r.ElapsedMs) | $($r.PsnrY) | $($r.SsimY) | $($r.AlignmentPolicy) | $($r.Status) |")
 }
 [void]$md.Add("")
-[void]$md.Add("> **评测提示**：PSNR / SSIM 仅反映像素级保真，对于具备重绘生成能力的方案（如 Ultimate SD Upscale、SUPIR），请使用 `ImageComparator.ps1 -ManifestPath `"$compManifestPath`"` 结合局部放大（ROI）与人工五官/纹理检查共同评估。")
+$quotedManifestPath = $compManifestPath.Replace("'", "''")
+[void]$md.Add(('> **评测提示** PSNR / SSIM 衡量像素级保真度。评估 Ultimate SD Upscale、SUPIR 等精修方案时，可打开对比器，使用 ROI 查看五官和纹理。命令为 `pwsh -NoProfile -STA -File .\ImageComparator.ps1 -ManifestPath ''{0}''`。' -f $quotedManifestPath))
 $md | Set-Content -LiteralPath $mdPath -Encoding utf8NoBOM
 
 Write-Host "Benchmark finished. Report: $mdPath" -ForegroundColor Green

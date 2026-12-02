@@ -24,7 +24,8 @@ namespace ImageUpscaleKit.UI
 
     public sealed class ImagePyramid : IDisposable
     {
-        private readonly List<Bitmap> _levels = new List<Bitmap>();
+        private const int MaxLevels = 4;
+        private readonly List<Bitmap> _levels = new List<Bitmap>(MaxLevels);
         private bool _disposed;
 
         public string FilePath { get; private set; }
@@ -40,81 +41,73 @@ namespace ImageUpscaleKit.UI
         {
             if (string.IsNullOrWhiteSpace(filePath))
                 throw new ArgumentException("Image path is empty.", nameof(filePath));
-            if (!File.Exists(filePath))
-                throw new FileNotFoundException("Image file not found.", filePath);
-
-            using (var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
-            using (var src = Image.FromStream(stream, false, true))
+            var pyramid = new ImagePyramid { FilePath = Path.GetFullPath(filePath) };
+            try
             {
-                int w = src.Width;
-                int h = src.Height;
-                if (w <= 0 || h <= 0)
-                    throw new InvalidOperationException("Invalid image dimensions.");
-
-                var pyramid = new ImagePyramid
+                using (var stream = new FileStream(pyramid.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+                using (var src = Image.FromStream(stream, false, true))
                 {
-                    FilePath = Path.GetFullPath(filePath),
-                    OriginalWidth = w,
-                    OriginalHeight = h,
-                    FileSizeBytes = stream.Length,
-                    HasAlpha = Image.IsAlphaPixelFormat(src.PixelFormat)
-                };
-                try
-                {
-                    var baseBmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
-                    pyramid._levels.Add(baseBmp);
-                    baseBmp.SetResolution(96f, 96f);
-                    using (var g = Graphics.FromImage(baseBmp))
-                    {
-                        g.CompositingMode = CompositingMode.SourceCopy;
-                        g.CompositingQuality = CompositingQuality.HighSpeed;
-                        g.InterpolationMode = InterpolationMode.NearestNeighbor;
-                        g.PixelOffsetMode = PixelOffsetMode.Half;
-                        g.DrawImage(src, new Rectangle(0, 0, w, h), 0, 0, w, h, GraphicsUnit.Pixel);
-                    }
+                    int width = src.Width;
+                    int height = src.Height;
+                    if (width <= 0 || height <= 0 || (long)width * height > int.MaxValue / 4)
+                        throw new InvalidDataException($"Unsupported 32-bit preview dimensions: {width}x{height} ({pyramid.FilePath}).");
 
-                    // Precompute smaller levels to keep zoom and pan responsive.
-                    Bitmap prev = baseBmp;
-                    while ((prev.Width > 2048 || prev.Height > 2048) && pyramid._levels.Count < 4)
-                    {
-                        int nw = Math.Max(1, prev.Width / 2);
-                        int nh = Math.Max(1, prev.Height / 2);
-                        if (nw < 256 && nh < 256)
-                            break;
-
-                        var next = new Bitmap(nw, nh, PixelFormat.Format32bppPArgb);
-                        pyramid._levels.Add(next);
-                        next.SetResolution(96f, 96f);
-                        using (var g = Graphics.FromImage(next))
-                        {
-                            g.CompositingMode = CompositingMode.SourceCopy;
-                            g.CompositingQuality = CompositingQuality.HighQuality;
-                            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                            g.DrawImage(prev, new Rectangle(0, 0, nw, nh));
-                        }
-                        prev = next;
-                    }
-                    return pyramid;
+                    pyramid.OriginalWidth = width;
+                    pyramid.OriginalHeight = height;
+                    pyramid.FileSizeBytes = stream.Length;
+                    pyramid.HasAlpha = Image.IsAlphaPixelFormat(src.PixelFormat) ||
+                                       (src.Flags & (int)(ImageFlags.HasAlpha | ImageFlags.HasTranslucent)) != 0;
+                    pyramid.AddLevel(src, width, height, false);
                 }
-                catch
+
+                // Build smaller levels from owned pixels after releasing the source file.
+                var previous = pyramid._levels[0];
+                while ((previous.Width > 2048 || previous.Height > 2048) && pyramid._levels.Count < MaxLevels)
                 {
-                    pyramid.Dispose();
-                    throw;
+                    previous = pyramid.AddLevel(previous, Math.Max(1, previous.Width / 2), Math.Max(1, previous.Height / 2), true);
                 }
+                return pyramid;
             }
+            catch
+            {
+                pyramid.Dispose();
+                throw;
+            }
+        }
+
+        private Bitmap AddLevel(Image source, int width, int height, bool reduce)
+        {
+            var bitmap = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
+            _levels.Add(bitmap);
+            bitmap.SetResolution(96f, 96f);
+            using (var graphics = Graphics.FromImage(bitmap))
+            using (var edges = new ImageAttributes())
+            {
+                edges.SetWrapMode(WrapMode.TileFlipXY);
+                graphics.CompositingMode = CompositingMode.SourceCopy;
+                graphics.InterpolationMode = reduce ? InterpolationMode.HighQualityBicubic : InterpolationMode.NearestNeighbor;
+                graphics.PixelOffsetMode = PixelOffsetMode.Half;
+                graphics.DrawImage(source, new Rectangle(0, 0, width, height),
+                    0, 0, source.Width, source.Height, GraphicsUnit.Pixel, edges);
+            }
+            return bitmap;
         }
 
         public Bitmap SelectLevel(float displayedWidth)
         {
+            return SelectLevel(displayedWidth, displayedWidth / OriginalWidth * OriginalHeight);
+        }
+
+        internal Bitmap SelectLevel(float displayedWidth, float displayedHeight)
+        {
             if (_disposed || _levels.Count == 0)
                 return null;
-            if (displayedWidth <= 0f)
+            if (!(displayedWidth > 0f && displayedHeight > 0f))
                 return _levels[0];
 
             for (int i = _levels.Count - 1; i >= 0; i--)
             {
-                if (_levels[i].Width >= displayedWidth * 0.95f)
+                if (_levels[i].Width >= displayedWidth * 0.95f && _levels[i].Height >= displayedHeight * 0.95f)
                     return _levels[i];
             }
             return _levels[0];
@@ -149,6 +142,8 @@ namespace ImageUpscaleKit.UI
 
     public sealed class ViewportState
     {
+        private const double MinimumFitZoom = 1.0 / int.MaxValue;
+        internal const double MaximumZoom = 64.0;
         private double _zoom = 1.0;
         private double _centerU = 0.5;
         private double _centerV = 0.5;
@@ -156,19 +151,19 @@ namespace ImageUpscaleKit.UI
         public double Zoom
         {
             get { return _zoom; }
-            set { _zoom = Math.Max(0.02, Math.Min(64.0, value)); }
+            set { if (double.IsFinite(value)) _zoom = Math.Clamp(value, MinimumFitZoom, MaximumZoom); }
         }
 
         public double CenterU
         {
             get { return _centerU; }
-            set { _centerU = Math.Max(-0.5, Math.Min(1.5, value)); }
+            set { if (double.IsFinite(value)) _centerU = Math.Clamp(value, -0.5, 1.5); }
         }
 
         public double CenterV
         {
             get { return _centerV; }
-            set { _centerV = Math.Max(-0.5, Math.Min(1.5, value)); }
+            set { if (double.IsFinite(value)) _centerV = Math.Clamp(value, -0.5, 1.5); }
         }
 
         public ViewportState Clone()
@@ -184,6 +179,8 @@ namespace ImageUpscaleKit.UI
 
     public class ImageComparatorControl : Control
     {
+        private const TextFormatFlags HudTextFlags = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix |
+            TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | TextFormatFlags.PreserveGraphicsClipping;
         private enum DragMode
         {
             None,
@@ -238,7 +235,6 @@ namespace ImageUpscaleKit.UI
         private Font _hudFont;
         private Font _emptyFont;
         private Brush _hudBgBrush;
-        private Brush _hudTextBrush;
         private Pen _dividerPen;
         private Pen _roiPen;
         private Pen _roiShadowPen;
@@ -255,35 +251,48 @@ namespace ImageUpscaleKit.UI
                 ControlStyles.ResizeRedraw |
                 ControlStyles.Selectable,
                 true);
-            DoubleBuffered = true;
-            ResizeRedraw = true;
             TabStop = true;
             BackColor = Color.FromArgb(30, 30, 30);
 
-            _checkerTile = BuildCheckerBitmap();
-            _checkerBrush = new TextureBrush(_checkerTile, WrapMode.Tile);
-            _hudFont = new Font("Segoe UI", 8.5f, FontStyle.Regular);
-            _emptyFont = new Font("Segoe UI", 10.5f, FontStyle.Regular);
-            _hudBgBrush = new SolidBrush(Color.FromArgb(185, 18, 18, 22));
-            _hudTextBrush = new SolidBrush(Color.FromArgb(240, 245, 250));
-            _dividerPen = new Pen(Color.FromArgb(230, 255, 255, 255), 2f);
-            _roiPen = new Pen(Color.FromArgb(255, 0, 210, 255), 2f);
-            _roiShadowPen = new Pen(Color.FromArgb(180, 0, 0, 0), 4f);
+            try
+            {
+                _checkerTile = BuildCheckerBitmap();
+                _checkerBrush = new TextureBrush(_checkerTile, WrapMode.Tile);
+                _hudFont = new Font("Segoe UI", 8.5f, FontStyle.Regular);
+                _emptyFont = new Font("Segoe UI", 10.5f, FontStyle.Regular);
+                _hudBgBrush = new SolidBrush(Color.FromArgb(185, 18, 18, 22));
+                _dividerPen = new Pen(Color.FromArgb(230, 255, 255, 255), 2f);
+                _roiPen = new Pen(Color.FromArgb(255, 0, 210, 255), 2f);
+                _roiShadowPen = new Pen(Color.FromArgb(180, 0, 0, 0), 4f);
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
         }
 
         private static Bitmap BuildCheckerBitmap()
         {
             var bmp = new Bitmap(16, 16, PixelFormat.Format32bppPArgb);
-            using (var g = Graphics.FromImage(bmp))
-            using (var light = new SolidBrush(Color.FromArgb(74, 74, 78)))
-            using (var dark = new SolidBrush(Color.FromArgb(54, 54, 58)))
+            try
             {
-                g.FillRectangle(light, 0, 0, 8, 8);
-                g.FillRectangle(dark, 8, 0, 8, 8);
-                g.FillRectangle(dark, 0, 8, 8, 8);
-                g.FillRectangle(light, 8, 8, 8, 8);
+                using (var g = Graphics.FromImage(bmp))
+                using (var light = new SolidBrush(Color.FromArgb(74, 74, 78)))
+                using (var dark = new SolidBrush(Color.FromArgb(54, 54, 58)))
+                {
+                    g.FillRectangle(light, 0, 0, 8, 8);
+                    g.FillRectangle(dark, 8, 0, 8, 8);
+                    g.FillRectangle(dark, 0, 8, 8, 8);
+                    g.FillRectangle(light, 8, 8, 8, 8);
+                }
+                return bmp;
             }
-            return bmp;
+            catch
+            {
+                bmp.Dispose();
+                throw;
+            }
         }
 
         public CompareViewMode ViewMode
@@ -353,7 +362,9 @@ namespace ImageUpscaleKit.UI
             get { return _splitRatio; }
             set
             {
-                double clamped = Math.Max(0.02, Math.Min(0.98, value));
+                if (!double.IsFinite(value))
+                    return;
+                double clamped = Math.Clamp(value, 0.02, 0.98);
                 if (Math.Abs(_splitRatio - clamped) > 1e-6)
                 {
                     _splitRatio = clamped;
@@ -379,7 +390,9 @@ namespace ImageUpscaleKit.UI
             get { return _roiZoomFactor; }
             set
             {
-                double clamped = Math.Max(0.25, Math.Min(16.0, value));
+                if (!double.IsFinite(value))
+                    return;
+                double clamped = Math.Clamp(value, 0.25, 16.0);
                 if (Math.Abs(_roiZoomFactor - clamped) > 1e-6)
                 {
                     _roiZoomFactor = clamped;
@@ -437,11 +450,8 @@ namespace ImageUpscaleKit.UI
         {
             get
             {
-                int w = Math.Max(1, ClientSize.Width);
-                int h = Math.Max(1, ClientSize.Height);
-                int sep = 4;
-                int leftW = Math.Max(1, (w - sep) / 2);
-                return new Rectangle(0, 0, leftW, h);
+                int gap = Math.Min(ScalePixels(4), ClientSize.Width / 3);
+                return new Rectangle(0, 0, (ClientSize.Width - gap + 1) / 2, ClientSize.Height);
             }
         }
 
@@ -449,28 +459,24 @@ namespace ImageUpscaleKit.UI
         {
             get
             {
-                int w = Math.Max(1, ClientSize.Width);
-                int h = Math.Max(1, ClientSize.Height);
-                int sep = 4;
-                int leftW = Math.Max(1, (w - sep) / 2);
-                int rightX = leftW + sep;
-                return new Rectangle(rightX, 0, Math.Max(1, w - rightX), h);
+                int gap = Math.Min(ScalePixels(4), ClientSize.Width / 3);
+                int rightX = SideBySideLeftPane.Right + gap;
+                return new Rectangle(rightX, 0, ClientSize.Width - rightX, ClientSize.Height);
             }
         }
 
         public Rectangle SplitPane
         {
-            get { return new Rectangle(0, 0, Math.Max(1, ClientSize.Width), Math.Max(1, ClientSize.Height)); }
+            get { return ClientRectangle; }
         }
 
         public Rectangle RoiOverviewPane
         {
             get
             {
-                int w = Math.Max(1, ClientSize.Width);
-                int h = Math.Max(1, ClientSize.Height);
-                int ovW = Math.Max(120, (int)Math.Round(w * 0.38));
-                return new Rectangle(0, 0, Math.Min(ovW, w), h);
+                int width = ClientSize.Width;
+                int overviewWidth = Math.Max(ScalePixels(120), (int)Math.Round(width * 0.38));
+                return new Rectangle(0, 0, Math.Min(overviewWidth, (width + 1) / 2), ClientSize.Height);
             }
         }
 
@@ -478,13 +484,10 @@ namespace ImageUpscaleKit.UI
         {
             get
             {
-                var ov = RoiOverviewPane;
-                int sep = 4;
-                int rx = ov.Right + sep;
-                int rw = Math.Max(2, ClientSize.Width - rx);
-                int h = Math.Max(1, ClientSize.Height);
-                int paneW = Math.Max(1, (rw - sep) / 2);
-                return new Rectangle(rx, 0, paneW, h);
+                int overviewRight = RoiOverviewPane.Right;
+                int remaining = ClientSize.Width - overviewRight;
+                int gap = Math.Min(ScalePixels(4), remaining / 4);
+                return new Rectangle(overviewRight + gap, 0, (remaining - gap * 2 + 1) / 2, ClientSize.Height);
             }
         }
 
@@ -492,10 +495,9 @@ namespace ImageUpscaleKit.UI
         {
             get
             {
-                var orig = RoiOriginalPane;
-                int sep = 4;
-                int rx = orig.Right + sep;
-                return new Rectangle(rx, 0, Math.Max(1, ClientSize.Width - rx), Math.Max(1, ClientSize.Height));
+                int gap = Math.Min(ScalePixels(4), (ClientSize.Width - RoiOverviewPane.Right) / 4);
+                int left = RoiOriginalPane.Right + gap;
+                return new Rectangle(left, 0, ClientSize.Width - left, ClientSize.Height);
             }
         }
 
@@ -514,8 +516,28 @@ namespace ImageUpscaleKit.UI
                 return cached;
 
             cached = LoadResultPyramid(_results[index]);
-            _resultCache[index] = cached;
+            CacheResultPyramid(index, cached);
             return cached;
+        }
+
+        private void CacheResultPyramid(int index, ImagePyramid image)
+        {
+            // Keep the selected result and one alternate so visiting every result does not retain every pyramid.
+            int obsoleteIndex = -1;
+            foreach (int key in _resultCache.Keys)
+            {
+                if (key != index && key != _activeResultIndex)
+                {
+                    obsoleteIndex = key;
+                    break;
+                }
+            }
+            if (_resultCache.Count >= 2 && obsoleteIndex >= 0)
+            {
+                _resultCache[obsoleteIndex].Dispose();
+                _resultCache.Remove(obsoleteIndex);
+            }
+            _resultCache[index] = image;
         }
 
         private static ImagePyramid LoadResultPyramid(ComparatorResultItem item)
@@ -529,6 +551,7 @@ namespace ImageUpscaleKit.UI
 
         public void LoadOriginal(string filePath)
         {
+            ThrowIfDisposed();
             bool hadAny = _original != null || GetActiveResultPyramid() != null;
             int oldRefW = ReferenceWidth;
             double oldLeftW = oldRefW * _leftViewport.Zoom;
@@ -571,6 +594,7 @@ namespace ImageUpscaleKit.UI
 
         public void SetResults(System.Collections.IEnumerable items, int selectIndex = 0)
         {
+            ThrowIfDisposed();
             int oldRefW = ReferenceWidth;
             double oldLeftW = oldRefW > 0 ? oldRefW * _leftViewport.Zoom : 0.0;
             double oldRightW = oldRefW > 0 ? oldRefW * _rightViewport.Zoom : 0.0;
@@ -593,7 +617,7 @@ namespace ImageUpscaleKit.UI
             _results.AddRange(next);
             _activeResultIndex = nextIndex;
             if (nextImage != null)
-                _resultCache[nextIndex] = nextImage;
+                CacheResultPyramid(nextIndex, nextImage);
 
             if (oldRefW == 0 && ReferenceWidth > 0)
             {
@@ -612,6 +636,7 @@ namespace ImageUpscaleKit.UI
 
         public void AddOrUpdateResult(ComparatorResultItem item, bool select = true)
         {
+            ThrowIfDisposed();
             if (item == null)
                 return;
 
@@ -640,18 +665,18 @@ namespace ImageUpscaleKit.UI
                     _resultCache.Remove(existing);
                 }
                 _results[existing] = item;
+                if (willDisplay)
+                    CacheResultPyramid(existing, nextImage);
                 if (select)
                     _activeResultIndex = existing;
-                if (willDisplay)
-                    _resultCache[existing] = nextImage;
             }
             else
             {
                 _results.Add(item);
+                if (willDisplay)
+                    CacheResultPyramid(_results.Count - 1, nextImage);
                 if (select || _activeResultIndex < 0)
                     _activeResultIndex = _results.Count - 1;
-                if (willDisplay)
-                    _resultCache[_results.Count - 1] = nextImage;
             }
 
             GetActiveResultPyramid();
@@ -672,6 +697,7 @@ namespace ImageUpscaleKit.UI
 
         public void SelectResult(int index)
         {
+            ThrowIfDisposed();
             if (_results.Count == 0)
             {
                 _activeResultIndex = -1;
@@ -719,6 +745,12 @@ namespace ImageUpscaleKit.UI
             OnViewStateChanged();
         }
 
+        private void ThrowIfDisposed()
+        {
+            if (IsDisposed)
+                throw new ObjectDisposedException(nameof(ImageComparatorControl));
+        }
+
         public void FitToWindow()
         {
             int refW = ReferenceWidth;
@@ -730,9 +762,7 @@ namespace ImageUpscaleKit.UI
                 ? SideBySideLeftPane
                 : SplitPane;
 
-            float availW = Math.Max(20, pane.Width - 24);
-            float availH = Math.Max(20, pane.Height - 24);
-            double fitZoom = Math.Min(availW / refW, availH / refH);
+            double fitZoom = GetFitZoom(pane, refW, refH);
 
             _leftViewport.Zoom = fitZoom;
             _leftViewport.CenterU = 0.5;
@@ -747,14 +777,22 @@ namespace ImageUpscaleKit.UI
 
         public void SetZoomPercent(double percent)
         {
-            double z = Math.Max(2.0, Math.Min(6400.0, percent)) / 100.0;
+            if (!double.IsFinite(percent))
+                return;
+            // Continue zooming smoothly from a fit below 2% for unusually large images.
+            double minimum = Math.Min(0.02, Math.Min(_leftViewport.Zoom, _rightViewport.Zoom));
+            double z = Math.Clamp(percent / 100.0, minimum, ViewportState.MaximumZoom);
             _leftViewport.Zoom = z;
-            if (_syncViewports)
-                _rightViewport.Zoom = z;
-            else
-                _rightViewport.Zoom = z;
+            _rightViewport.Zoom = z;
             Invalidate();
             OnViewStateChanged();
+        }
+
+        private double GetFitZoom(Rectangle pane, int width, int height)
+        {
+            int margin = ScalePixels(24);
+            return Math.Min(Math.Max(1, pane.Width - margin) / (double)width,
+                            Math.Max(1, pane.Height - margin) / (double)height);
         }
 
         public void ResetRoi()
@@ -772,8 +810,8 @@ namespace ImageUpscaleKit.UI
             if (refW <= 0 || refH <= 0 || paneRect.Width <= 0 || paneRect.Height <= 0 || vp == null)
                 return RectangleF.Empty;
 
-            float drawW = (float)(refW * vp.Zoom);
-            float drawH = (float)(refH * vp.Zoom);
+            float drawW = Math.Max(1f, (float)(refW * vp.Zoom));
+            float drawH = Math.Max(1f, (float)(refH * vp.Zoom));
             float cx = paneRect.Left + paneRect.Width * 0.5f;
             float cy = paneRect.Top + paneRect.Height * 0.5f;
             float x = cx - (float)(vp.CenterU * drawW);
@@ -798,14 +836,15 @@ namespace ImageUpscaleKit.UI
             if (refW <= 0 || refH <= 0 || ovPane.Width <= 0 || ovPane.Height <= 0)
                 return RectangleF.Empty;
 
-            int pad = 12;
-            float availW = Math.Max(16, ovPane.Width - pad * 2);
-            float availH = Math.Max(16, ovPane.Height - pad * 2 - 28);
+            int pad = ScalePixels(12);
+            int top = Math.Min(ScalePixels(28), ovPane.Height / 2);
+            float availW = Math.Max(1, ovPane.Width - pad * 2);
+            float availH = Math.Max(1, ovPane.Height - pad * 2 - top);
             float scale = Math.Min(availW / refW, availH / refH);
-            float drawW = refW * scale;
-            float drawH = refH * scale;
+            float drawW = Math.Max(1f, refW * scale);
+            float drawH = Math.Max(1f, refH * scale);
             float x = ovPane.Left + (ovPane.Width - drawW) * 0.5f;
-            float y = ovPane.Top + 28 + (ovPane.Height - 28 - drawH) * 0.5f;
+            float y = ovPane.Top + top + (ovPane.Height - top - drawH) * 0.5f;
             return new RectangleF(x, y, drawW, drawH);
         }
 
@@ -818,23 +857,47 @@ namespace ImageUpscaleKit.UI
             float cy = r.Y + r.Height * 0.5f;
             float nw = Math.Max(0.005f, Math.Min(1.0f, (float)(r.Width / _roiZoomFactor)));
             float nh = Math.Max(0.005f, Math.Min(1.0f, (float)(r.Height / _roiZoomFactor)));
-            return ClampRoi(new RectangleF(cx - nw * 0.5f, cy - nh * 0.5f, nw, nh));
+            return ClampRoi(new RectangleF(cx - nw * 0.5f, cy - nh * 0.5f, nw, nh), 0.005f);
         }
 
-        private static RectangleF ClampRoi(RectangleF r)
+        private static RectangleF ClampRoi(RectangleF r, float minimum = 0.01f)
         {
-            float w = Math.Max(0.01f, Math.Min(1.0f, r.Width));
-            float h = Math.Max(0.01f, Math.Min(1.0f, r.Height));
-            float x = Math.Max(0f, Math.Min(1.0f - w, r.X));
-            float y = Math.Max(0f, Math.Min(1.0f - h, r.Y));
+            if (!float.IsFinite(r.X) || !float.IsFinite(r.Y) || !float.IsFinite(r.Width) || !float.IsFinite(r.Height))
+                return new RectangleF(0.35f, 0.35f, 0.30f, 0.30f);
+            float w = Math.Clamp(r.Width, minimum, 1f);
+            float h = Math.Clamp(r.Height, minimum, 1f);
+            float x = Math.Clamp(r.X, 0f, 1f - w);
+            float y = Math.Clamp(r.Y, 0f, 1f - h);
             return new RectangleF(x, y, w, h);
+        }
+
+        private int ScalePixels(int value)
+        {
+            return Math.Max(1, (int)Math.Round(value * (DeviceDpi / 96.0)));
+        }
+
+        private int SplitX(Rectangle pane)
+        {
+            int inset = Math.Min(ScalePixels(2), pane.Width / 2);
+            int x = pane.Left + (int)Math.Round(pane.Width * _splitRatio);
+            return Math.Clamp(x, pane.Left + inset, pane.Right - inset);
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            using (var brush = new SolidBrush(BackColor))
+                e.Graphics.FillRectangle(brush, e.ClipRectangle);
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
+            if (ClientSize.Width <= 0 || ClientSize.Height <= 0)
+                return;
             Graphics g = e.Graphics;
-            g.Clear(BackColor);
+            _dividerPen.Width = ScalePixels(2);
+            _roiPen.Width = ScalePixels(2);
+            _roiShadowPen.Width = ScalePixels(4);
 
             var res = GetActiveResultPyramid();
             if (_original == null && res == null)
@@ -887,7 +950,7 @@ namespace ImageUpscaleKit.UI
                 : FormatHud(GetResultDisplayTitle() + " [单独预览]", target, _leftViewport.Zoom, true);
 
             DrawPyramidInPane(g, pane, target, imgRect);
-            DrawHudBadge(g, new Point(pane.Left + 10, pane.Top + 10), tag);
+            DrawHudBadge(g, pane, tag);
         }
 
         private void PaintSideBySide(Graphics g, ImagePyramid res)
@@ -906,21 +969,17 @@ namespace ImageUpscaleKit.UI
             }
             else
             {
-                var prevClip = g.Clip;
-                g.SetClip(rightPane);
-                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                    g.DrawString("暂无处理结果\r\n处理完成后将在此显示超分对比", _hudFont, Brushes.Gray, rightPane, sf);
-                g.Clip = prevClip;
+                DrawPaneMessage(g, rightPane, "暂无处理结果\r\n处理完成后将在此显示超分对比");
             }
 
             using (var sepBrush = new SolidBrush(Color.FromArgb(65, 65, 72)))
                 g.FillRectangle(sepBrush, leftPane.Right, 0, rightPane.Left - leftPane.Right, ClientSize.Height);
 
-            DrawHudBadge(g, new Point(leftPane.Left + 8, leftPane.Top + 8),
+            DrawHudBadge(g, leftPane,
                 FormatHud("原图", _original, _leftViewport.Zoom, false));
             if (res != null)
             {
-                DrawHudBadge(g, new Point(rightPane.Left + 8, rightPane.Top + 8),
+                DrawHudBadge(g, rightPane,
                     FormatHud(GetResultDisplayTitle(), res, rightVp.Zoom, true));
             }
         }
@@ -929,8 +988,7 @@ namespace ImageUpscaleKit.UI
         {
             var pane = SplitPane;
             var imgRect = ComputeImageRect(pane, _leftViewport);
-            int splitX = (int)Math.Round(pane.Left + pane.Width * _splitRatio);
-            splitX = Math.Max(pane.Left + 2, Math.Min(pane.Right - 2, splitX));
+            int splitX = SplitX(pane);
 
             var leftClip = new Rectangle(pane.Left, pane.Top, Math.Max(0, splitX - pane.Left), pane.Height);
             var rightClip = new Rectangle(splitX, pane.Top, Math.Max(0, pane.Right - splitX), pane.Height);
@@ -943,25 +1001,34 @@ namespace ImageUpscaleKit.UI
 
             g.DrawLine(_dividerPen, splitX, pane.Top, splitX, pane.Bottom);
             int midY = pane.Top + pane.Height / 2;
-            var handleRect = new Rectangle(splitX - 13, midY - 13, 26, 26);
+            int radius = ScalePixels(13);
+            int outer = ScalePixels(7), inner = ScalePixels(2), wing = ScalePixels(4);
+            var handleRect = new Rectangle(splitX - radius, midY - radius, 2 * radius, 2 * radius);
             using (var fill = new SolidBrush(Color.FromArgb(225, 36, 128, 235)))
-            using (var border = new Pen(Color.White, 2f))
+            using (var border = new Pen(Color.White, ScalePixels(2)))
             {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.FillEllipse(fill, handleRect);
-                g.DrawEllipse(border, handleRect);
-                g.DrawLine(Pens.White, splitX - 7, midY, splitX - 2, midY - 4);
-                g.DrawLine(Pens.White, splitX - 7, midY, splitX - 2, midY + 4);
-                g.DrawLine(Pens.White, splitX + 7, midY, splitX + 2, midY - 4);
-                g.DrawLine(Pens.White, splitX + 7, midY, splitX + 2, midY + 4);
-                g.SmoothingMode = SmoothingMode.Default;
+                var state = g.Save();
+                try
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.FillEllipse(fill, handleRect);
+                    g.DrawEllipse(border, handleRect);
+                    g.DrawLine(border, splitX - outer, midY, splitX - inner, midY - wing);
+                    g.DrawLine(border, splitX - outer, midY, splitX - inner, midY + wing);
+                    g.DrawLine(border, splitX + outer, midY, splitX + inner, midY - wing);
+                    g.DrawLine(border, splitX + outer, midY, splitX + inner, midY + wing);
+                }
+                finally
+                {
+                    g.Restore(state);
+                }
             }
 
-            DrawHudBadge(g, new Point(pane.Left + 10, pane.Top + 10),
+            DrawHudBadge(g, new Rectangle(pane.Left, pane.Top, pane.Width / 2, pane.Height),
                 "◀ " + FormatHud("原图", _original, _leftViewport.Zoom, false));
             var rightBadgeText = (res != null ? FormatHud(GetResultDisplayTitle(), res, _leftViewport.Zoom, true) : "无结果") + " ▶";
-            var sz = TextRenderer.MeasureText(rightBadgeText, _hudFont);
-            DrawHudBadge(g, new Point(Math.Max(pane.Left + 10, pane.Right - sz.Width - 22), pane.Top + 10), rightBadgeText);
+            DrawHudBadge(g, new Rectangle(pane.Left + pane.Width / 2, pane.Top, pane.Width - pane.Width / 2, pane.Height),
+                rightBadgeText, true);
         }
 
         private void PaintRoiZoom(Graphics g, ImagePyramid res)
@@ -984,14 +1051,11 @@ namespace ImageUpscaleKit.UI
 
                 using (var dimBrush = new SolidBrush(Color.FromArgb(95, 0, 0, 0)))
                 {
-                    var prev = g.Clip;
                     using (var rgn = new Region(ovImgRect))
                     {
                         rgn.Exclude(roiScreen);
-                        g.Clip = rgn;
-                        g.FillRectangle(dimBrush, ovImgRect);
+                        g.FillRegion(dimBrush, rgn);
                     }
-                    g.Clip = prev;
                 }
 
                 g.DrawRectangle(_roiShadowPen, roiScreen.X, roiScreen.Y, roiScreen.Width, roiScreen.Height);
@@ -1014,62 +1078,51 @@ namespace ImageUpscaleKit.UI
                 g.FillRectangle(sepBrush, origPane.Right, 0, resPane.Left - origPane.Right, ClientSize.Height);
             }
 
-            DrawHudBadge(g, new Point(ovPane.Left + 8, ovPane.Top + 6), "总览 (拖动或框选局部区域)");
+            DrawHudBadge(g, ovPane, "总览 (拖动或框选局部区域)");
         }
 
         private void DrawRoiDetailPane(Graphics g, Rectangle pane, ImagePyramid img, RectangleF effRoi, string title)
         {
+            if (pane.Width <= 0 || pane.Height <= 0)
+                return;
             if (img == null)
             {
-                var prevClip = g.Clip;
-                g.SetClip(pane);
-                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                    g.DrawString("暂无图像", _hudFont, Brushes.Gray, pane, sf);
-                g.Clip = prevClip;
-                DrawHudBadge(g, new Point(pane.Left + 8, pane.Top + 6), title);
+                DrawPaneMessage(g, pane, "暂无图像");
+                DrawHudBadge(g, pane, title);
                 return;
             }
 
-            int srcX = Math.Max(0, (int)Math.Floor(effRoi.X * img.OriginalWidth));
-            int srcY = Math.Max(0, (int)Math.Floor(effRoi.Y * img.OriginalHeight));
-            int srcW = Math.Max(1, (int)Math.Ceiling(effRoi.Width * img.OriginalWidth));
-            int srcH = Math.Max(1, (int)Math.Ceiling(effRoi.Height * img.OriginalHeight));
-            if (srcX + srcW > img.OriginalWidth) srcW = Math.Max(1, img.OriginalWidth - srcX);
-            if (srcY + srcH > img.OriginalHeight) srcH = Math.Max(1, img.OriginalHeight - srcY);
+            int srcX = Math.Clamp((int)Math.Floor((double)effRoi.X * img.OriginalWidth), 0, img.OriginalWidth - 1);
+            int srcY = Math.Clamp((int)Math.Floor((double)effRoi.Y * img.OriginalHeight), 0, img.OriginalHeight - 1);
+            int srcW = Math.Clamp((int)Math.Ceiling(((double)effRoi.X + effRoi.Width) * img.OriginalWidth), srcX + 1, img.OriginalWidth) - srcX;
+            int srcH = Math.Clamp((int)Math.Ceiling(((double)effRoi.Y + effRoi.Height) * img.OriginalHeight), srcY + 1, img.OriginalHeight) - srcY;
 
-            int pad = 10;
-            float availW = Math.Max(16, pane.Width - pad * 2);
-            float availH = Math.Max(16, pane.Height - pad * 2 - 28);
+            int pad = ScalePixels(10);
+            int top = Math.Min(ScalePixels(28), pane.Height / 2);
+            float availW = Math.Max(1, pane.Width - pad * 2);
+            float availH = Math.Max(1, pane.Height - pad * 2 - top);
             float refCropW = Math.Max(1f, effRoi.Width * ReferenceWidth);
             float refCropH = Math.Max(1f, effRoi.Height * ReferenceHeight);
             float fitScale = Math.Min(availW / refCropW, availH / refCropH);
-            float drawW = refCropW * fitScale;
-            float drawH = refCropH * fitScale;
+            float drawW = Math.Max(1f, refCropW * fitScale);
+            float drawH = Math.Max(1f, refCropH * fitScale);
             float dx = pane.Left + (pane.Width - drawW) * 0.5f;
-            float dy = pane.Top + 28 + (pane.Height - 28 - drawH) * 0.5f;
+            float dy = pane.Top + top + (pane.Height - top - drawH) * 0.5f;
             var destRect = new RectangleF(dx, dy, drawW, drawH);
 
-            var prev = g.Clip;
-            g.SetClip(pane);
-            if (_checkerBrush != null)
-                g.FillRectangle(_checkerBrush, destRect);
-
-            var bmp = img.SelectLevel(img.OriginalWidth * (drawW / Math.Max(1f, srcW)));
-            float scaleX = bmp.Width / (float)img.OriginalWidth;
-            float scaleY = bmp.Height / (float)img.OriginalHeight;
-            var mipSrc = new RectangleF(srcX * scaleX, srcY * scaleY, Math.Max(1f, srcW * scaleX), Math.Max(1f, srcH * scaleY));
-
-            g.InterpolationMode = (_pixelPerfectZoom && drawW > srcW)
-                ? InterpolationMode.NearestNeighbor
-                : InterpolationMode.HighQualityBicubic;
-            g.PixelOffsetMode = PixelOffsetMode.Half;
-            g.DrawImage(bmp, destRect, mipSrc, GraphicsUnit.Pixel);
-            g.DrawRectangle(Pens.DimGray, destRect.X, destRect.Y, destRect.Width, destRect.Height);
-            g.Clip = prev;
+            float zoomX = drawW / srcW, zoomY = drawH / srcH;
+            var bmp = img.SelectLevel(img.OriginalWidth * zoomX, img.OriginalHeight * zoomY);
+            if (bmp != null)
+            {
+                float scaleX = bmp.Width / (float)img.OriginalWidth;
+                float scaleY = bmp.Height / (float)img.OriginalHeight;
+                var mipSrc = new RectangleF(srcX * scaleX, srcY * scaleY, srcW * scaleX, srcH * scaleY);
+                DrawBitmapInPane(g, pane, bmp, destRect, mipSrc, zoomX >= 1f && zoomY >= 1f);
+            }
 
             string hud = string.Format("{0} | [{1},{2} {3}x{4}] | {5:F0}%",
-                title, srcX, srcY, srcW, srcH, (drawW / Math.Max(1f, srcW)) * 100f);
-            DrawHudBadge(g, new Point(pane.Left + 8, pane.Top + 6), hud);
+                title, srcX, srcY, srcW, srcH, zoomX * 100f);
+            DrawHudBadge(g, pane, hud);
         }
 
         private void DrawPyramidInPane(Graphics g, Rectangle clipRect, ImagePyramid img, RectangleF destRect)
@@ -1077,36 +1130,79 @@ namespace ImageUpscaleKit.UI
             if (img == null || clipRect.Width <= 0 || clipRect.Height <= 0 || destRect.Width <= 0f || destRect.Height <= 0f)
                 return;
 
-            var prevClip = g.Clip;
-            g.SetClip(clipRect);
-
-            var visibleDest = RectangleF.Intersect(destRect, clipRect);
-            if (!visibleDest.IsEmpty)
+            var bmp = img.SelectLevel(destRect.Width, destRect.Height);
+            if (bmp != null)
             {
-                if (_checkerBrush != null)
-                    g.FillRectangle(_checkerBrush, visibleDest);
+                DrawBitmapInPane(g, clipRect, bmp, destRect, new RectangleF(0, 0, bmp.Width, bmp.Height),
+                    destRect.Width >= img.OriginalWidth && destRect.Height >= img.OriginalHeight);
+            }
+        }
 
-                var bmp = img.SelectLevel(destRect.Width);
-                g.InterpolationMode = (_pixelPerfectZoom && destRect.Width >= bmp.Width)
+        private void DrawBitmapInPane(Graphics g, Rectangle pane, Bitmap bmp, RectangleF destination, RectangleF source, bool atLeastNativeSize)
+        {
+            var visible = RectangleF.Intersect(destination, pane);
+            if (visible.Width <= 0f || visible.Height <= 0f)
+                return;
+
+            // Map only the visible destination to the bitmap. Large zooms stay inside GDI+'s drawing coordinates.
+            double scaleX = source.Width / (double)destination.Width;
+            double scaleY = source.Height / (double)destination.Height;
+            var crop = new RectangleF(
+                (float)(source.X + ((double)visible.X - destination.X) * scaleX),
+                (float)(source.Y + ((double)visible.Y - destination.Y) * scaleY),
+                (float)(visible.Width * scaleX),
+                (float)(visible.Height * scaleY));
+
+            var state = g.Save();
+            try
+            {
+                g.SetClip(pane, CombineMode.Intersect);
+                g.FillRectangle(_checkerBrush, visible);
+                g.InterpolationMode = _pixelPerfectZoom && atLeastNativeSize
                     ? InterpolationMode.NearestNeighbor
                     : InterpolationMode.HighQualityBicubic;
                 g.PixelOffsetMode = PixelOffsetMode.Half;
-                g.DrawImage(bmp, destRect, new RectangleF(0, 0, bmp.Width, bmp.Height), GraphicsUnit.Pixel);
-                g.DrawRectangle(Pens.DimGray, destRect.X, destRect.Y, destRect.Width, destRect.Height);
-            }
+                g.DrawImage(bmp, visible, crop, GraphicsUnit.Pixel);
 
-            g.Clip = prevClip;
+                if (destination.Left >= pane.Left)
+                    g.DrawLine(Pens.DimGray, visible.Left, visible.Top, visible.Left, visible.Bottom);
+                if (destination.Right <= pane.Right)
+                    g.DrawLine(Pens.DimGray, visible.Right, visible.Top, visible.Right, visible.Bottom);
+                if (destination.Top >= pane.Top)
+                    g.DrawLine(Pens.DimGray, visible.Left, visible.Top, visible.Right, visible.Top);
+                if (destination.Bottom <= pane.Bottom)
+                    g.DrawLine(Pens.DimGray, visible.Left, visible.Bottom, visible.Right, visible.Bottom);
+            }
+            finally
+            {
+                g.Restore(state);
+            }
         }
 
-        private void DrawHudBadge(Graphics g, Point location, string text)
+        private void DrawPaneMessage(Graphics g, Rectangle pane, string text)
         {
-            if (string.IsNullOrEmpty(text))
+            if (pane.Width <= 0 || pane.Height <= 0)
                 return;
-            var size = TextRenderer.MeasureText(text, _hudFont);
-            var box = new Rectangle(location.X, location.Y, size.Width + 10, size.Height + 6);
+            using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                g.DrawString(text, _hudFont, Brushes.Gray, pane, sf);
+        }
+
+        private void DrawHudBadge(Graphics g, Rectangle pane, string text, bool alignRight = false)
+        {
+            int margin = ScalePixels(8), padX = ScalePixels(5), padY = ScalePixels(3);
+            int availableWidth = pane.Width - margin * 2;
+            if (availableWidth <= padX * 2 || string.IsNullOrEmpty(text))
+                return;
+            var size = TextRenderer.MeasureText(g, text, _hudFont, new Size(int.MaxValue, int.MaxValue), HudTextFlags);
+            if (pane.Height < margin + size.Height + padY * 2)
+                return;
+            int width = Math.Min(availableWidth, size.Width + padX * 2);
+            int x = alignRight ? pane.Right - margin - width : pane.Left + margin;
+            var box = new Rectangle(x, pane.Top + margin, width, size.Height + padY * 2);
             g.FillRectangle(_hudBgBrush, box);
             g.DrawRectangle(Pens.DimGray, box);
-            TextRenderer.DrawText(g, text, _hudFont, new Point(location.X + 5, location.Y + 3), Color.WhiteSmoke);
+            box.Inflate(-padX, -padY);
+            TextRenderer.DrawText(g, text, _hudFont, box, Color.WhiteSmoke, HudTextFlags);
         }
 
         private string GetResultDisplayTitle()
@@ -1148,9 +1244,9 @@ namespace ImageUpscaleKit.UI
             return string.Format("{0:F2} MB", bytes / (1024.0 * 1024.0));
         }
 
-        private static RectangleF[] GetRoiHandleRects(RectangleF roiScreen)
+        private RectangleF[] GetRoiHandleRects(RectangleF roiScreen)
         {
-            float hs = 4f;
+            float hs = ScalePixels(4);
             float mx = roiScreen.Left + roiScreen.Width * 0.5f;
             float my = roiScreen.Top + roiScreen.Height * 0.5f;
             return new[]
@@ -1166,7 +1262,7 @@ namespace ImageUpscaleKit.UI
             };
         }
 
-        private static RoiHandle HitTestRoiHandle(RectangleF roiScreen, Point pt)
+        private RoiHandle HitTestRoiHandle(RectangleF roiScreen, Point pt)
         {
             var rects = GetRoiHandleRects(roiScreen);
             RoiHandle[] handles =
@@ -1174,9 +1270,10 @@ namespace ImageUpscaleKit.UI
                 RoiHandle.TopLeft, RoiHandle.Top, RoiHandle.TopRight, RoiHandle.Right,
                 RoiHandle.BottomRight, RoiHandle.Bottom, RoiHandle.BottomLeft, RoiHandle.Left
             };
+            int hitPadding = ScalePixels(3);
             for (int i = 0; i < rects.Length; i++)
             {
-                var inflated = RectangleF.Inflate(rects[i], 3f, 3f);
+                var inflated = RectangleF.Inflate(rects[i], hitPadding, hitPadding);
                 if (inflated.Contains(pt))
                     return handles[i];
             }
@@ -1193,6 +1290,9 @@ namespace ImageUpscaleKit.UI
             _dragStartPoint = e.Location;
             if (_overrideMode != ImageOverrideMode.None || _viewMode == CompareViewMode.SideBySide)
             {
+                if (_overrideMode == ImageOverrideMode.None &&
+                    !SideBySideLeftPane.Contains(e.Location) && !SideBySideRightPane.Contains(e.Location))
+                    return;
                 if (_overrideMode == ImageOverrideMode.None && !_syncViewports && SideBySideRightPane.Contains(e.Location))
                 {
                     _dragMode = DragMode.PanRight;
@@ -1210,8 +1310,8 @@ namespace ImageUpscaleKit.UI
 
             if (_viewMode == CompareViewMode.SplitSlider)
             {
-                int splitX = (int)Math.Round(SplitPane.Left + SplitPane.Width * _splitRatio);
-                if (Math.Abs(e.X - splitX) <= 12)
+                int splitX = SplitX(SplitPane);
+                if (Math.Abs(e.X - splitX) <= ScalePixels(12))
                 {
                     _dragMode = DragMode.SplitDivider;
                 }
@@ -1258,7 +1358,7 @@ namespace ImageUpscaleKit.UI
                         }
                     }
                 }
-                else
+                else if (RoiOriginalPane.Contains(e.Location) || RoiResultPane.Contains(e.Location))
                 {
                     _dragMode = DragMode.RoiDetailPan;
                     _dragStartRoi = _roiNormalized;
@@ -1281,12 +1381,14 @@ namespace ImageUpscaleKit.UI
             if (_dragMode == DragMode.PanLeft || _dragMode == DragMode.PanRight)
             {
                 var vp = _dragMode == DragMode.PanRight ? _rightViewport : _leftViewport;
-                float drawW = (float)(ReferenceWidth * vp.Zoom);
-                float drawH = (float)(ReferenceHeight * vp.Zoom);
-                if (drawW > 0f && drawH > 0f)
+                var pane = SplitPane;
+                if (_overrideMode == ImageOverrideMode.None && _viewMode == CompareViewMode.SideBySide)
+                    pane = SideBySideRightPane.Contains(_dragStartPoint) ? SideBySideRightPane : SideBySideLeftPane;
+                var image = ComputeImageRect(pane, vp);
+                if (image.Width > 0f && image.Height > 0f)
                 {
-                    vp.CenterU = _dragStartCenterU - dx / drawW;
-                    vp.CenterV = _dragStartCenterV - dy / drawH;
+                    SetVisibleCenter(vp, pane, image, _dragStartCenterU - dx / (double)image.Width,
+                        _dragStartCenterV - dy / (double)image.Height);
                     Invalidate();
                     OnViewStateChanged();
                 }
@@ -1375,19 +1477,39 @@ namespace ImageUpscaleKit.UI
             _activeRoiHandle = RoiHandle.None;
         }
 
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (!Capture)
+            {
+                _dragMode = DragMode.None;
+                _activeRoiHandle = RoiHandle.None;
+            }
+        }
+
+        private void SetVisibleCenter(ViewportState viewport, Rectangle pane, RectangleF image, double u, double v)
+        {
+            int margin = ScalePixels(16);
+            double minU = (Math.Min(margin, Math.Min(image.Width, pane.Width) * 0.5) - pane.Width * 0.5) / image.Width;
+            double minV = (Math.Min(margin, Math.Min(image.Height, pane.Height) * 0.5) - pane.Height * 0.5) / image.Height;
+            viewport.CenterU = Math.Clamp(u, minU, 1.0 - minU);
+            viewport.CenterV = Math.Clamp(v, minV, 1.0 - minV);
+        }
+
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             base.OnMouseWheel(e);
-            if (_original == null && GetActiveResultPyramid() == null)
+            int refW = ReferenceWidth, refH = ReferenceHeight;
+            if (e.Delta == 0 || refW <= 0 || refH <= 0)
                 return;
 
-            double factor = e.Delta > 0 ? 1.15 : (1.0 / 1.15);
+            double factor = Math.Pow(1.15, Math.Clamp(e.Delta / 120.0, -32.0, 32.0));
 
             if (_viewMode == CompareViewMode.RoiZoom && _overrideMode == ImageOverrideMode.None)
             {
-                if (!RoiOverviewPane.Contains(e.Location))
+                if (RoiOriginalPane.Contains(e.Location) || RoiResultPane.Contains(e.Location))
                 {
-                    float scale = e.Delta > 0 ? (1f / 1.15f) : 1.15f;
+                    float scale = (float)(1.0 / factor);
                     float cx = _roiNormalized.X + _roiNormalized.Width * 0.5f;
                     float cy = _roiNormalized.Y + _roiNormalized.Height * 0.5f;
                     float nw = Math.Max(0.02f, Math.Min(1.0f, _roiNormalized.Width * scale));
@@ -1406,10 +1528,14 @@ namespace ImageUpscaleKit.UI
                     pane = SideBySideRightPane;
                     vp = _syncViewports ? _leftViewport : _rightViewport;
                 }
-                else
+                else if (SideBySideLeftPane.Contains(e.Location))
                 {
                     pane = SideBySideLeftPane;
                     vp = _leftViewport;
+                }
+                else
+                {
+                    return;
                 }
             }
             else
@@ -1418,16 +1544,21 @@ namespace ImageUpscaleKit.UI
                 vp = _leftViewport;
             }
 
+            if (!pane.Contains(e.Location))
+                return;
+            double minZoom = Math.Min(vp.Zoom, Math.Min(0.02, GetFitZoom(pane, refW, refH)));
+            double zoom = Math.Clamp(vp.Zoom * factor, minZoom, ViewportState.MaximumZoom);
+            if (zoom == vp.Zoom)
+                return;
             var norm = ScreenToNormalized(e.Location, pane, vp);
-            vp.Zoom = vp.Zoom * factor;
-            float newDrawW = (float)(ReferenceWidth * vp.Zoom);
-            float newDrawH = (float)(ReferenceHeight * vp.Zoom);
-            if (newDrawW > 0f && newDrawH > 0f)
+            vp.Zoom = zoom;
+            var image = ComputeImageRect(pane, vp);
+            if (image.Width > 0f && image.Height > 0f)
             {
-                float cx = pane.Left + pane.Width * 0.5f;
-                float cy = pane.Top + pane.Height * 0.5f;
-                vp.CenterU = norm.X - (e.Location.X - cx) / newDrawW;
-                vp.CenterV = norm.Y - (e.Location.Y - cy) / newDrawH;
+                double cx = pane.Left + pane.Width * 0.5;
+                double cy = pane.Top + pane.Height * 0.5;
+                SetVisibleCenter(vp, pane, image, norm.X - (e.X - cx) / image.Width,
+                    norm.Y - (e.Y - cy) / image.Height);
             }
 
             Invalidate();
@@ -1438,13 +1569,18 @@ namespace ImageUpscaleKit.UI
         {
             if (_overrideMode == ImageOverrideMode.None && _viewMode == CompareViewMode.SplitSlider)
             {
-                int splitX = (int)Math.Round(SplitPane.Left + SplitPane.Width * _splitRatio);
-                Cursor = Math.Abs(pt.X - splitX) <= 12 ? Cursors.VSplit : Cursors.SizeAll;
+                int splitX = SplitX(SplitPane);
+                Cursor = Math.Abs(pt.X - splitX) <= ScalePixels(12) ? Cursors.VSplit : Cursors.SizeAll;
                 return;
             }
             if (_overrideMode == ImageOverrideMode.None && _viewMode == CompareViewMode.RoiZoom && RoiOverviewPane.Contains(pt))
             {
                 var ovImg = ComputeOverviewImageRect(RoiOverviewPane);
+                if (ovImg.IsEmpty)
+                {
+                    Cursor = Cursors.Default;
+                    return;
+                }
                 var roiScreen = new RectangleF(
                     ovImg.Left + _roiNormalized.X * ovImg.Width,
                     ovImg.Top + _roiNormalized.Y * ovImg.Height,
@@ -1512,6 +1648,8 @@ namespace ImageUpscaleKit.UI
                 _original?.Dispose();
                 _original = null;
                 DisposeResultCache();
+                _results.Clear();
+                _activeResultIndex = -1;
                 _checkerBrush?.Dispose();
                 _checkerBrush = null;
                 _checkerTile?.Dispose();
@@ -1522,8 +1660,6 @@ namespace ImageUpscaleKit.UI
                 _emptyFont = null;
                 _hudBgBrush?.Dispose();
                 _hudBgBrush = null;
-                _hudTextBrush?.Dispose();
-                _hudTextBrush = null;
                 _dividerPen?.Dispose();
                 _dividerPen = null;
                 _roiPen?.Dispose();

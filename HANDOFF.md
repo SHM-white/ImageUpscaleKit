@@ -8,9 +8,10 @@
 | --- | --- |
 | Round 1 · `6ff7dfe` | Magpie 临时便携隔离，`versions.json` 统一 Setup，五引擎 `-DryRun` |
 | Round 2 · `ab1dd7b` | `Validate-KitConfig.ps1`，WinForms 脚本拆到 `gui/`，共享设置保存限制与本机输出目录迁移 |
-| Round 3 | 原生后端暂存、退出码和图片完整性检查，ComfyUI 进度和历史查询分离，Magpie 陈旧任务回收，Benchmark 逐次日志、对比器和模型下载加固，中文文档与离线配方 |
+| Round 3 · `39dc99d` | 原生后端暂存、退出码和图片完整性检查，ComfyUI 进度和历史查询分离，Magpie 陈旧任务回收，Benchmark 逐次日志、对比器和模型下载加固，中文文档与离线配方 |
+| Round 4 | C# 对比器资源与绘图、异步进程退出和句柄、图像指标逐行计算加固，补齐 v5 更新日志并核对文档和示例 |
 
-Round 3 的语法检查限于 PowerShell AST。当前环境的 PowerShell 7 启动入口不可用，使用 Windows PowerShell 5.1 Parser 检查了临时兼容副本。PowerShell 7 原样语法、窗口捕获、原生进程、权重下载、ComfyUI 服务和评测留给后续真机手工验收。
+Round 4 已核对修改文件的 UTF-8 无 BOM 编码，以及本地文档链接、示例参数和预设。当前环境无法启动 `pwsh.exe`，39 个 PowerShell 文件的临时兼容副本均通过 Windows PowerShell 5.1 AST 解析。兼容副本只作语法辅助检查，原文件的 PowerShell 7 AST 和三份 C# 源码的 `Add-Type -OutputAssembly` 编译仍待确认。下面的真机验收由用户自行安排。完整的版本变更见 [v5 更新日志](CHANGELOG-v5.md)。
 
 ## 真机手工验收清单
 
@@ -19,6 +20,7 @@ Round 3 的语法检查限于 PowerShell AST。当前环境的 PowerShell 7 启�
 - **Magpie**：用单图和两张内容不同的批量图验证截图归属。检查 `mode`、`family`、`effect`、截图超时及其日志；对比运行前后的原配置 SHA-256。构造已退出 owner、PID 复用、仍有 Magpie 或图片宿主、旧目录无 owner、待登记启动标记及目录连接的情况，确认只回收可证明为孤儿的任务。
 - **ComfyUI**：在 CUDA 和 XPU 验证连接、手工及托管启动、含空格的 Python 和 .bat 路径。检查错误节点、缺失模型、显存不足、WebSocket 中断及下载中断。确认广播的其他任务消息不会被当成本任务失败。检查指定输出节点缺图时源文件和旧输出保留。
 - **GUI 与配套工具**：验证四种文件和目录对话框、队列停止/继续、重新排队和离线命令。对比器加载中文路径、相对路径清单和损坏图。权重管理分别验证安装成功、SHA-256 不符、HTTP 中断、取消和关闭窗口。Benchmark 复用输出目录时确认失败尝试不会读取旧输出，冷启动失败单独记录。
+- **C# 边界**：对比器加载后尝试重命名源文件，重复切换结果并查看进程内存和 GDI 对象数。用单像素图、极窄图和大图检查适应窗口、分割线、ROI 与平移，再在常用 DPI 下检查文字和命中区域。队列检查快速退出进程的末行 stdout/stderr、继承管道的子进程和连续取消。评测检查相同图、尺寸不同的输出及大图，核对 PSNR 正无穷的导出值、SSIM 和尺寸对齐日志。
 - **纯离线**：用全新副本执行 `-DryRun`、严格配置校验和离线演示，确认没有引擎进程或 HTTP 请求，且文件系统无新增输出。已有 `tests/Smoke-*.ps1` 可在明确安排的回归轮次使用。
 
 ## 运行约定与日志
