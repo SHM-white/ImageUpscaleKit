@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$InputPath,
     [string]$OutputPath,
     [string]$ApiUrl,
@@ -6,7 +6,8 @@
     [string]$PresetName,
     [string]$WorkflowPath,
     [string]$WorkflowMapPath,
-    [hashtable]$WorkflowParams
+    [hashtable]$WorkflowParams,
+    [switch]$DryRun
 )
 
 $Script:IUKComfyObjectInfoCache = @{}
@@ -758,34 +759,45 @@ function Invoke-IUKComfyUIWorkflow {
         [hashtable]$WorkflowParams = @{},
         [string]$Root = $PSScriptRoot,
         [scriptblock]$OnProgress,
-        [scriptblock]$ShouldCancel
+        [scriptblock]$ShouldCancel,
+        [switch]$DryRun
     )
-    if (-not (Test-Path -LiteralPath $InputPath)) {
-        throw "Input path not found: $InputPath"
-    }
+    . (Join-Path $PSScriptRoot 'ConfigHelpers.ps1')
+    $exts = @('.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.tiff')
+    $inputs = Get-IUKImageInputs $InputPath $exts
+    $inputItem = $inputs.Item
 
     # Resolve endpoint & instance configuration
     $resolvedUrl = $ApiUrl
-    if (-not $resolvedUrl -and (Test-Path -LiteralPath (Join-Path $Root 'ConfigHelpers.ps1'))) {
-        . (Join-Path $Root 'ConfigHelpers.ps1')
+    $endpointSource = 'Explicit API URL'
+    $resolvedInstance = ''
+    if (-not $resolvedUrl) {
         $allCfg = Get-IUKConfig -Root $Root
         $inst = Get-IUKActiveComfyInstance -LocalCfg $allCfg.Local -InstanceName $InstanceName
-        if ($inst -and $inst.api_url) { $resolvedUrl = [string]$inst.api_url }
+        $resolvedUrl = [string]$inst.api_url
+        $resolvedInstance = [string]$inst.name
+        $endpointSource = $allCfg.LocalSource
     }
     if (-not $resolvedUrl) { $resolvedUrl = 'http://127.0.0.1:8188' }
     $resolvedUrl = $resolvedUrl.TrimEnd('/')
+    $endpointUri = $null
+    if (-not [Uri]::TryCreate($resolvedUrl, [UriKind]::Absolute, [ref]$endpointUri) -or $endpointUri.Scheme -notin 'http','https') {
+        throw "无效的 ComfyUI 地址 / Invalid ComfyUI endpoint: $resolvedUrl. Use an HTTP or HTTPS URL."
+    }
 
     # Resolve preset or explicit workflow/mapping
     $effectiveParams = @{}
     $effectiveWfPath = $WorkflowPath
     $effectiveMapPath = $WorkflowMapPath
     $presetLabel = ''
+    $presetPath = ''
 
     if ($PresetName) {
         $presets = @(Get-IUKComfyPresets -Root $Root)
         $match = @($presets | Where-Object { $_.Id -eq $PresetName -or $_.Name -eq $PresetName }) | Select-Object -First 1
         if (-not $match) { throw "ComfyUI preset not found: $PresetName" }
         $presetLabel = $match.Id
+        $presetPath = $match.PresetPath
         if (-not $effectiveWfPath) { $effectiveWfPath = $match.WorkflowPath }
         if (-not $effectiveMapPath) { $effectiveMapPath = $match.WorkflowMapPath }
         if ($match.Defaults) {
@@ -798,7 +810,12 @@ function Invoke-IUKComfyUIWorkflow {
         foreach ($k in $WorkflowParams.Keys) { $effectiveParams[$k] = $WorkflowParams[$k] }
     }
     if (-not $effectiveWfPath -or -not (Test-Path -LiteralPath $effectiveWfPath -PathType Leaf)) {
-        throw "ComfyUI workflow JSON not found: $effectiveWfPath"
+        throw "找不到 ComfyUI 工作流 / Workflow JSON not found: $effectiveWfPath. Provide -ComfyPreset or -ComfyWorkflow."
+    }
+    $effectiveWfPath = Resolve-IUKFilePath $effectiveWfPath
+    if ($effectiveMapPath) { $effectiveMapPath = Resolve-IUKFilePath $effectiveMapPath }
+    if ($WorkflowMapPath -and -not (Test-Path -LiteralPath $effectiveMapPath -PathType Leaf)) {
+        throw "找不到 ComfyUI 参数映射 / Workflow map JSON not found: $effectiveMapPath"
     }
 
     $wfObj = Get-Content -LiteralPath $effectiveWfPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -806,39 +823,44 @@ function Invoke-IUKComfyUIWorkflow {
         Get-Content -LiteralPath $effectiveMapPath -Raw -Encoding UTF8 | ConvertFrom-Json
     } else { $null }
 
-    # Connect & preflight
-    $conn = Test-IUKComfyUIConnection -ApiUrl $resolvedUrl -TimeoutSec 5 -IncludeObjectInfo
-    if (-not $conn.Connected) {
-        throw "Cannot connect to ComfyUI at ${resolvedUrl}: $($conn.Error)"
-    }
-    $objInfo = if ($conn.ObjectInfo) { $conn.ObjectInfo } else { Get-IUKComfyUIObjectInfo -ApiUrl $resolvedUrl -ForceRefresh }
-
-    # Pre-map parameters (excluding image) so preflight validates actual chosen models
-    $preMapped = Apply-IUKComfyWorkflowMapping -WorkflowObj $wfObj -MappingObj $mapObj -ParamValues $effectiveParams -UploadedImageName 'placeholder.png'
-    $preflight = Test-IUKComfyWorkflowPreflight -WorkflowObj $preMapped.Workflow -ObjectInfo $objInfo -SystemInfo $conn
-    if (-not $preflight.Valid) {
-        throw ($preflight.Errors -join "`n")
-    }
-
-    $inputFull = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $InputPath).Path)
-    $inputItem = Get-Item -LiteralPath $inputFull
-    $exts = @('.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff')
-    $files = if ($inputItem.PSIsContainer) {
-        @(Get-ChildItem -LiteralPath $inputItem.FullName -File | Where-Object { $_.Extension.ToLowerInvariant() -in $exts } | Sort-Object Name)
-    } else { @($inputItem) }
-    if ($files.Count -eq 0) { throw 'No supported images found for ComfyUI.' }
-
     if (-not $OutputPath) {
-        $OutputPath = if ($inputItem.PSIsContainer) { $inputItem.FullName.TrimEnd('\') + '_comfyui' }
-                      else { Join-Path $inputItem.Directory.FullName ($inputItem.BaseName + '_comfyui.png') }
+        $OutputPath = if ($inputItem.PSIsContainer) { Get-IUKSiblingOutputPath $inputItem '_comfyui' }
+                      else { Join-Path $inputItem.DirectoryName ($inputItem.BaseName + '_comfyui.png') }
     }
-    $OutputPath = [IO.Path]::GetFullPath($OutputPath)
-    if ($inputItem.PSIsContainer -or (Test-Path -LiteralPath $OutputPath -PathType Container)) {
-        New-Item -ItemType Directory -Force -Path $OutputPath | Out-Null
-    } else {
-        $parentDir = Split-Path -Parent $OutputPath
-        if ($parentDir) { New-Item -ItemType Directory -Force -Path $parentDir | Out-Null }
+    $OutputPath = Resolve-IUKFilePath $OutputPath
+    $isOutputDirectory = $inputItem.PSIsContainer -or (Test-Path -LiteralPath $OutputPath -PathType Container)
+    if ($isOutputDirectory -and (Test-Path -LiteralPath $OutputPath -PathType Leaf)) {
+        throw "Batch output must be a directory: $OutputPath"
     }
+    $jobs = @(foreach ($file in $inputs.Files) {
+        $dest = if ($isOutputDirectory) { Join-Path $OutputPath ($file.BaseName + '.png') } else { $OutputPath }
+        if ($dest -eq $file.FullName) { throw "Output must not replace the input image: $dest" }
+        @{ input = $file.FullName; output = $dest }
+    })
+
+    $preMapped = Apply-IUKComfyWorkflowMapping -WorkflowObj $wfObj -MappingObj $mapObj -ParamValues $effectiveParams -UploadedImageName 'placeholder.png'
+    if ($DryRun) {
+        $sources = @((Join-Path $Root 'config.json'), $endpointSource)
+        if ($presetPath) { $sources += $presetPath }
+        $sources += $effectiveWfPath
+        if ($null -ne $mapObj) { $sources += $effectiveMapPath }
+        Write-IUKDryRunPlan comfyui $sources $inputItem.FullName $OutputPath $jobs @{
+            endpoint = $resolvedUrl; endpointSource = $endpointSource; instance = $resolvedInstance
+            preset = $presetLabel; workflow = $effectiveWfPath; workflowMap = $effectiveMapPath
+            parameters = $effectiveParams; appliedParameters = $preMapped.AppliedParams
+            outputNodeId = $preMapped.OutputNodeId
+            requests = @('GET /system_stats', 'GET /object_info', 'POST /upload/image', 'WS /ws', 'POST /prompt', 'GET /history/{prompt_id}', 'GET /view')
+        }
+        return
+    }
+
+    $conn = Test-IUKComfyUIConnection -ApiUrl $resolvedUrl -TimeoutSec 5 -IncludeObjectInfo
+    if (-not $conn.Connected) { throw "Cannot connect to ComfyUI at ${resolvedUrl}: $($conn.Error)" }
+    $objInfo = if ($conn.ObjectInfo) { $conn.ObjectInfo } else { Get-IUKComfyUIObjectInfo -ApiUrl $resolvedUrl -ForceRefresh }
+    $preflight = Test-IUKComfyWorkflowPreflight -WorkflowObj $preMapped.Workflow -ObjectInfo $objInfo -SystemInfo $conn
+    if (-not $preflight.Valid) { throw ($preflight.Errors -join "`n") }
+    $outputDir = if ($isOutputDirectory) { $OutputPath } else { Split-Path -Parent $OutputPath }
+    [void][IO.Directory]::CreateDirectory($outputDir)
 
     $logDir = Join-Path $Root 'logs'
     New-Item -ItemType Directory -Force -Path $logDir | Out-Null
@@ -849,16 +871,11 @@ function Invoke-IUKComfyUIWorkflow {
     $http.Timeout = [TimeSpan]::FromSeconds(120)
 
     try {
-        foreach ($file in $files) {
+        foreach ($job in $jobs) {
             $sw = [Diagnostics.Stopwatch]::StartNew()
-            $dest = if ($inputItem.PSIsContainer -or (Test-Path -LiteralPath $OutputPath -PathType Container)) {
-                Join-Path $OutputPath ($file.BaseName + '.png')
-            } else {
-                $OutputPath
-            }
-            if ($dest -eq $file.FullName) { throw "Output must not replace input image: $dest" }
+            $dest = $job.output
 
-            $uploaded = Send-IUKComfyImage -ApiUrl $resolvedUrl -ImagePath $file.FullName
+            $uploaded = Send-IUKComfyImage -ApiUrl $resolvedUrl -ImagePath $job.input
             $serverImgName = if ($uploaded.subfolder) { "$($uploaded.subfolder)/$($uploaded.name)" } else { [string]$uploaded.name }
             $mapped = Apply-IUKComfyWorkflowMapping -WorkflowObj $wfObj -MappingObj $mapObj -ParamValues $effectiveParams -UploadedImageName $serverImgName
 
@@ -939,7 +956,7 @@ function Invoke-IUKComfyUIWorkflow {
             $sw.Stop()
             $postConn = Test-IUKComfyUIConnection -ApiUrl $resolvedUrl -TimeoutSec 2
             $record = [pscustomobject]@{
-                InputPath = $file.FullName
+                InputPath = $job.input
                 OutputPath = $dest
                 PromptId = $promptId
                 ApiUrl = $resolvedUrl
@@ -968,13 +985,11 @@ if ($MyInvocation.InvocationName -ne '.') {
     if (-not $InputPath) {
         throw 'InputPath is required when executing ComfyUI.ps1 directly.'
     }
-    $null = Invoke-IUKComfyUIWorkflow `
-        -InputPath $InputPath `
-        -OutputPath $OutputPath `
-        -ApiUrl $ApiUrl `
-        -InstanceName $InstanceName `
-        -PresetName $PresetName `
-        -WorkflowPath $WorkflowPath `
-        -WorkflowMapPath $WorkflowMapPath `
-        -WorkflowParams ($WorkflowParams ?? @{})
+    $params = @{
+        InputPath = $InputPath; OutputPath = $OutputPath; ApiUrl = $ApiUrl; InstanceName = $InstanceName
+        PresetName = $PresetName; WorkflowPath = $WorkflowPath; WorkflowMapPath = $WorkflowMapPath
+        WorkflowParams = $WorkflowParams; DryRun = $DryRun
+    }
+    if ($DryRun) { Invoke-IUKComfyUIWorkflow @params }
+    else { $null = Invoke-IUKComfyUIWorkflow @params }
 }

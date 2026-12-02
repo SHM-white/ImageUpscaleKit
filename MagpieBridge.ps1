@@ -7,19 +7,17 @@ param(
     [string]$Tier,
     [string]$Effect,
     [string]$Preset,
-    [string]$TargetScale
+    [string]$TargetScale,
+    [switch]$DryRun
 )
 
 $ErrorActionPreference = 'Stop'
-$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$Cfg = Get-Content (Join-Path $Root 'config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$Root = $PSScriptRoot
+$ConfigPath = Join-Path $Root 'config.json'
+$Cfg = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+. (Join-Path $Root 'ConfigHelpers.ps1')
 . (Join-Path $Root 'MagpieHelpers.ps1')
 
-function Resolve-KitPath([string]$p) {
-    if ([string]::IsNullOrWhiteSpace($p)) { return $null }
-    if ([System.IO.Path]::IsPathRooted($p)) { return [System.IO.Path]::GetFullPath($p) }
-    return [System.IO.Path]::GetFullPath((Join-Path $Root $p))
-}
 function Set-ObjProp($obj,[string]$Name,$Value) {
     if ($null -eq $obj) { return }
     if ($obj.PSObject.Properties[$Name]) { $obj.$Name = $Value }
@@ -70,22 +68,16 @@ function New-SyntheticMagpieConfig($Effects) {
         overlay = [pscustomobject]@{ windows = [pscustomobject]@{} }
     }
 }
-function Build-MagpieConfigForModeFromOfficial([string]$SourceConfigFile,[string]$ModeName) {
-    $cfgObj = Read-IUKMagpieConfig $SourceConfigFile
+function Build-MagpieConfigForModeFromOfficial($cfgObj, [string]$ModeName) {
     $modes = @($cfgObj.scalingModes)
-    if ($modes.Count -eq 0) { throw "No scalingModes found in Magpie config: $SourceConfigFile" }
     $modeIndex = -1
     for($i=0;$i -lt $modes.Count;$i++){ if([string]$modes[$i].name -eq $ModeName){ $modeIndex=$i; break } }
-    if ($modeIndex -lt 0) { throw "Mode '$ModeName' not found in Magpie config: $SourceConfigFile" }
+    if ($modeIndex -lt 0) { throw "Mode '$ModeName' not found in the Magpie configuration." }
 
-    if (-not $cfgObj.profiles -or @($cfgObj.profiles).Count -eq 0) {
-        Set-ObjProp $cfgObj 'profiles' @((New-DefaultProfile))
-    }
     $profile0 = @($cfgObj.profiles)[0]
-    if ($null -eq $profile0) {
-        Set-ObjProp $cfgObj 'profiles' @((New-DefaultProfile))
-        $profile0 = @($cfgObj.profiles)[0]
-    }
+    if ($null -eq $profile0) { $profile0 = New-DefaultProfile }
+    # ImageHost should always use the selected mode, even if a user rule matches pwsh.exe.
+    Set-ObjProp $cfgObj 'profiles' @($profile0)
     Set-ObjProp $profile0 'scalingMode' $modeIndex
 
     if (-not $cfgObj.shortcuts) { Set-ObjProp $cfgObj 'shortcuts' ([pscustomobject]@{}) }
@@ -96,7 +88,6 @@ function Build-MagpieConfigForModeFromOfficial([string]$SourceConfigFile,[string
     if (-not $cfgObj.overlay) { Set-ObjProp $cfgObj 'overlay' ([pscustomobject]@{}) }
     if (-not $cfgObj.overlay.windows) { Set-ObjProp $cfgObj.overlay 'windows' ([pscustomobject]@{}) }
 
-    Set-ObjProp $cfgObj 'showNotifyIcon' $false
     Set-ObjProp $cfgObj 'allowScalingMaximized' $true
     return $cfgObj
 }
@@ -121,83 +112,153 @@ function Get-AutoMagpieTargetScale($Effects, [string]$EffectsDir) {
 }
 
 $mag = $Cfg.magpie
-$MagpieExe = Resolve-KitPath ([string]$mag.exe_path)
-$EffectsDir = Resolve-KitPath ([string]$mag.effects_dir)
-$ModeFile = Resolve-KitPath ([string]$mag.mode_file)
-$OfficialConfigFile = if($mag.config_file){ Resolve-KitPath ([string]$mag.config_file) } else { Join-Path (Split-Path -Parent $MagpieExe) 'config\config.json' }
-$ShotDir = Join-Path $Root ('temp\magpie_screenshots\' + [guid]::NewGuid().ToString('N'))
+$MagpieExe = Resolve-IUKFilePath ([string]$mag.exe_path) $Root
+$EffectsDir = if ($mag.effects_dir) { Resolve-IUKFilePath ([string]$mag.effects_dir) $Root }
+              else { Join-Path (Split-Path -Parent $MagpieExe) 'effects' }
+$ModeFile = if ($mag.mode_file) { Resolve-IUKFilePath ([string]$mag.mode_file) $Root }
+            else { Join-Path $Root 'magpie_modes.json' }
+$OfficialConfigFile = if ($mag.config_file) { Resolve-IUKFilePath ([string]$mag.config_file) $Root }
+                      else { Join-Path (Split-Path -Parent $MagpieExe) 'config\config.json' }
 $HostScript = Join-Path $Root 'ImageHost.ps1'
-if (-not (Test-Path -LiteralPath $MagpieExe)) { throw "Magpie backend is not installed. Run Setup.cmd first.`nExpected: $MagpieExe" }
-$magpieVersion = (Get-Item -LiteralPath $MagpieExe).VersionInfo
-if (-not (Test-IUKMagpieScreenshotHotkey $magpieVersion.FileVersion)) {
-    throw 'Magpie screenshot hotkeys require v0.13.0-preview01 or newer. Run Setup.cmd -Engine magpie to upgrade (existing installation is backed up).'
+$inputs = Get-IUKImageInputs $InputPath @('.png','.jpg','.jpeg','.bmp','.gif','.tif','.tiff')
+$inputItem = $inputs.Item
+$suffix = [string]$Cfg.output_suffix
+if (-not $OutputPath) {
+    $OutputPath = if ($inputItem.PSIsContainer) { Get-IUKSiblingOutputPath $inputItem $suffix }
+                  else { Join-Path $inputItem.DirectoryName ($inputItem.BaseName + $suffix + '.png') }
 }
-if (-not (Test-Path -LiteralPath $InputPath)) { throw "Input does not exist: $InputPath" }
+$OutputPath = Resolve-IUKFilePath $OutputPath
+$isOutputDirectory = $inputItem.PSIsContainer -or (Test-Path -LiteralPath $OutputPath -PathType Container)
+if ($isOutputDirectory -and (Test-Path -LiteralPath $OutputPath -PathType Leaf)) {
+    throw "Batch output must be a directory: $OutputPath"
+}
+$jobs = @(foreach ($file in $inputs.Files) {
+    $dest = if ($isOutputDirectory) { Join-Path $OutputPath ($file.BaseName + $suffix + '.png') } else { $OutputPath }
+    if ($dest -eq $file.FullName) { throw "Output must not overwrite the input image: $dest" }
+    @{
+        input = $file.FullName
+        output = $dest
+        windowTitle = 'IUK_ImageHost_' + [guid]::NewGuid().ToString('N')
+    }
+})
 
-$SelectedEffects = $null
+$backendExists = Test-Path -LiteralPath $MagpieExe -PathType Leaf
+$effectsAvailable = Test-Path -LiteralPath $EffectsDir -PathType Container
+if (-not $DryRun) {
+    if (-not $backendExists) { throw "Magpie backend is not installed: $MagpieExe. Run Setup.cmd -Engine magpie." }
+    if (-not $effectsAvailable) { throw "Magpie effects directory not found: $EffectsDir" }
+}
+$magpieVersion = if ($backendExists) { (Get-Item -LiteralPath $MagpieExe).VersionInfo.FileVersion }
+$hasScreenshotHotkey = $backendExists -and (Test-IUKMagpieScreenshotHotkey $magpieVersion)
+if (-not $DryRun -and -not $hasScreenshotHotkey) {
+    throw 'Magpie screenshot hotkeys require v0.13.0-preview01 or newer. Run Setup.cmd -Engine magpie.'
+}
+
+$SelectedEffects = @()
 $PresetCfg = $null
-$SelectionLabel = ''
-$ConfigBuildMode = 'synthetic'
-$ModeSource = 'none'
-
-# Backward compatibility with v2 preset JSON files.
+$magpieConfig = $null
+$selectionSource = $ConfigPath
+$selectionLabel = ''
 if ($Preset) {
-    $PresetDir = Join-Path $Root 'magpie_presets'
-    $PresetPath = Join-Path $PresetDir ($Preset + '.json')
-    if (-not (Test-Path -LiteralPath $PresetPath)) { throw "Magpie preset not found: $PresetPath" }
-    $PresetCfg = Get-Content -LiteralPath $PresetPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $presetPath = Join-Path $Root 'magpie_presets' ($Preset + '.json')
+    $PresetCfg = Read-IUKJsonFile $presetPath
     $SelectedEffects = @($PresetCfg.effects)
-    $SelectionLabel = "Preset: $Preset"
+    $selectionSource = $presetPath
+    $selectionLabel = "Preset: $Preset"
 } else {
-    if (-not $SelectionType) { $SelectionType=[string]$mag.selection_type }
+    if (-not $SelectionType) { $SelectionType = [string]$mag.selection_type }
+    if (-not $SelectionType) { $SelectionType = 'mode' }
+    if ($SelectionType -notin 'mode','family','effect') { throw "Invalid Magpie selection_type: $SelectionType. Use mode, family or effect." }
+
     if ($SelectionType -eq 'effect') {
-        if (-not $Effect) { $Effect=[string]$mag.raw_effect }
-        if (-not $Effect) { throw 'No Magpie HLSL effect selected.' }
+        if (-not $Effect) { $Effect = [string]$mag.raw_effect }
+        if (-not $Effect) { throw '未指定 Magpie 效果 / Specify a Magpie HLSL effect with -MagpieEffect.' }
         $SelectedEffects = @([pscustomobject]@{name=$Effect})
-        $SelectionLabel = "Effect: $Effect"
+        $selectionLabel = "Effect: $Effect"
     } elseif ($SelectionType -eq 'family') {
-        if (-not $Family) { $Family=[string]$mag.family }
-        if (-not $Tier) { $Tier=[string]$mag.tier }
-        $SelectedEffects = @(Resolve-IUKFamilyEffect $Family $Tier $EffectsDir)
-        $SelectionLabel = "Family: $Family / $Tier"
+        if (-not $Family) { $Family = [string]$mag.family }
+        if (-not $Family) { throw '未指定 Magpie 效果族 / Specify a Magpie family with -MagpieFamily.' }
+        if (-not $Tier) { $Tier = [string]$mag.tier }
+        if ($effectsAvailable) { $SelectedEffects = @(Resolve-IUKFamilyEffect $Family $Tier $EffectsDir) }
+        $selectionLabel = "Family: $Family / $Tier"
     } else {
-        if (-not $Mode) { $Mode=[string]$mag.mode }
-        if (-not $Tier) { $Tier=[string]$mag.tier }
-        $ModeSource = Get-IUKPreferredModeSource $OfficialConfigFile $ModeFile $Mode
-        if ($ModeSource -eq 'config') {
-            $ConfigBuildMode = 'official'
-            $SelectionLabel = "Mode: $Mode (from Magpie config.json)"
+        if (-not $Mode) { $Mode = [string]$mag.mode }
+        if (-not $Mode) { throw '未指定 Magpie 模式 / Specify a Magpie mode with -MagpieMode.' }
+        if (-not $Tier) { $Tier = [string]$mag.tier }
+        $officialConfig = if (Test-Path -LiteralPath $OfficialConfigFile -PathType Leaf) {
+            try { Read-IUKMagpieConfig $OfficialConfigFile }
+            catch { Write-Warning "Could not read Magpie config $OfficialConfigFile. Using kit modes. $_" }
+        }
+        if ($officialConfig -and $Mode -in $officialConfig.scalingModes.name) {
+            $magpieConfig = Build-MagpieConfigForModeFromOfficial $officialConfig $Mode
+            $SelectedEffects = @($magpieConfig.scalingModes[$magpieConfig.profiles[0].scalingMode].effects)
+            $selectionSource = $OfficialConfigFile
+            $selectionLabel = "Mode: $Mode (Magpie config)"
         } else {
-            $SelectedEffects = @(Resolve-IUKModeEffects $ModeFile $Mode $Tier $EffectsDir)
-            $SelectionLabel = "Mode: $Mode / $Tier (from magpie_modes.json)"
+            $SelectedEffects = @(Resolve-IUKModeEffects $ModeFile $Mode $Tier $EffectsDir -AllowMissingEffectsDir:$DryRun)
+            $selectionSource = $ModeFile
+            $selectionLabel = "Mode: $Mode / $Tier (kit config)"
         }
     }
 }
-if ($ConfigBuildMode -eq 'official') {
-    $magpieConfig = Build-MagpieConfigForModeFromOfficial $OfficialConfigFile $Mode
-    $SelectedEffects = @($magpieConfig.scalingModes[$magpieConfig.profiles[0].scalingMode].effects)
-} else {
-    $magpieConfig = New-SyntheticMagpieConfig $SelectedEffects
+$selectionDeferred = $DryRun -and -not $effectsAvailable -and -not $magpieConfig -and
+    -not $Preset -and $SelectionType -in 'mode','family' -and $SelectedEffects.Count -eq 0
+if (-not $selectionDeferred -and (-not $SelectedEffects.Count -or '' -in @($SelectedEffects | ForEach-Object { [string]$_.name }))) {
+    throw 'Selected Magpie mode/effect chain is empty or has an unnamed effect.'
 }
-if (-not $SelectedEffects) { throw 'Selected Magpie mode/effect chain is empty.' }
-if ($ConfigBuildMode -eq 'synthetic') { Test-IUKEffectsExist $SelectedEffects $EffectsDir }
+$missingEffects = @()
+if ($effectsAvailable) {
+    $installedEffects = @(Get-IUKMagpieEffects $EffectsDir)
+    $missingEffects = @($SelectedEffects | Where-Object { $_.name -notin $installedEffects } | ForEach-Object { $_.name })
+}
+if (-not $DryRun -and $missingEffects.Count) { throw "Magpie HLSL effects are not installed: $($missingEffects -join ', ')" }
 
-if (-not $TargetScale) { $TargetScale = [string]($PresetCfg.target_scale ?? $mag.target_scale) }
-$windowedScale = if (-not $TargetScale -or $TargetScale -eq 'auto') {
-    Get-AutoMagpieTargetScale $SelectedEffects $EffectsDir
+if (-not $TargetScale) {
+    $TargetScale = if ($null -ne $PresetCfg.target_scale) { [string]$PresetCfg.target_scale }
+                   elseif ($mag.target_scale) { [string]$mag.target_scale }
+                   else { 'auto' }
+}
+$windowedScale = $null
+if (-not $TargetScale -or $TargetScale -eq 'auto') {
+    if ($effectsAvailable) { $windowedScale = Get-AutoMagpieTargetScale $SelectedEffects $EffectsDir }
 } else {
-    [double]$TargetScale
+    $parsedScale = 0.0
+    if (-not [double]::TryParse($TargetScale, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$parsedScale) -or
+        -not [double]::IsFinite($parsedScale) -or $parsedScale -lt 1.0) {
+        throw '无效的 Magpie 缩放倍率 / Magpie -Scale must be auto or a finite number of at least 1.0 (for example, 2.5).'
+    }
+    $windowedScale = $parsedScale
 }
-if (-not [double]::IsFinite($windowedScale) -or $windowedScale -lt 1.0) {
-    throw 'Magpie target scale must be a finite number of at least 1.0, or auto.'
+
+$magpieArgs = @('-t')
+if ($DryRun) {
+    $sources = @($ConfigPath)
+    if ($selectionSource -ne $ConfigPath) { $sources += $selectionSource }
+    $hostArgs = @('-NoProfile','-STA','-File',$HostScript,'-ImagePath','<input>','-WindowTitle','<windowTitle>')
+    Write-IUKDryRunPlan magpie $sources $inputItem.FullName $OutputPath $jobs @{
+        executableSource = $MagpieExe; installed = $backendExists; version = $magpieVersion
+        screenshotHotkeySupported = $hasScreenshotHotkey
+        executable = 'temp/magpie-job-<id>/Magpie.exe'; arguments = $magpieArgs
+        portableConfig = 'temp/magpie-job-<id>/config/config.json'
+        imageHost = @{ executable = 'pwsh.exe'; arguments = $hostArgs }
+        selection = $selectionLabel; effects = $SelectedEffects; effectsDirectory = $EffectsDir
+        effectsDirectoryAvailable = $effectsAvailable; selectionDeferred = $selectionDeferred; missingEffects = $missingEffects
+        requestedScale = $TargetScale; windowedScale = $windowedScale
+        scaleHotkey = 'Alt+Shift+Q'; screenshotHotkey = 'Alt+Shift+S'; screenshotFilenameTemplate = '%WT%'
+    }
+    return
 }
+
+if (-not $magpieConfig) { $magpieConfig = New-SyntheticMagpieConfig $SelectedEffects }
 $profile = $magpieConfig.profiles[0]
 Set-ObjProp $profile 'initialWindowedScaleFactor' 6 # Custom
 Set-ObjProp $profile 'customInitialWindowedScaleFactor' $windowedScale
-Set-IUKMagpieCaptureConfig $magpieConfig $ShotDir
+Set-ObjProp $magpieConfig 'alwaysRunAsAdmin' $false
+Set-ObjProp $magpieConfig 'autoCheckForUpdates' $false
+Set-ObjProp $magpieConfig 'showNotifyIcon' $true # Magpie only honors -t when the tray icon is enabled.
 
 Write-Host "Engine: MagpieFX"
-Write-Host $SelectionLabel
+Write-Host $selectionLabel
 Write-Host ("Windowed target scale: {0}x" -f $windowedScale)
 Write-Host "Effects:"
 $SelectedEffects | ForEach-Object { Write-Host "  $($_.name)" }
@@ -207,9 +268,23 @@ $nativeCode = @'
 using System;
 using System.Runtime.InteropServices;
 public static class IUKWin32 {
-    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+    public static IntPtr FindOwnedWindow(string cls, string title, uint processId) {
+        // PowerShell string parameters can turn $null into ""; Win32 needs null to omit a filter.
+        if (String.IsNullOrEmpty(cls)) cls = null;
+        if (String.IsNullOrEmpty(title)) title = null;
+        IntPtr window = IntPtr.Zero;
+        while ((window = FindWindowEx(IntPtr.Zero, window, cls, title)) != IntPtr.Zero) {
+            GetWindowThreadProcessId(window, out uint owner);
+            if (owner == processId) return window;
+        }
+        return IntPtr.Zero;
+    }
     public const uint KEYUP = 0x0002;
     public static void Hotkey(byte key) {
         keybd_event(0x12,0,0,UIntPtr.Zero); // ALT
@@ -236,132 +311,166 @@ function Start-PwshChild([object[]]$ArgumentList) {
     return [Diagnostics.Process]::Start($psi)
 }
 
-function Wait-Window([string]$ClassName, [string]$Title, [int]$TimeoutMs, [Diagnostics.Process]$Process = $null) {
-    # String parameters coerce $null to ''; Win32 needs null to omit a filter.
-    $windowClass = if ([string]::IsNullOrEmpty($ClassName)) { [System.Management.Automation.Language.NullString]::Value } else { $ClassName }
-    $windowTitle = if ([string]::IsNullOrEmpty($Title)) { [System.Management.Automation.Language.NullString]::Value } else { $Title }
-    $sw = [Diagnostics.Stopwatch]::StartNew()
+function Wait-Window([string]$ClassName, [string]$Title, [int]$TimeoutMs, [Diagnostics.Process]$Process) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
-        $h = [IUKWin32]::FindWindow($windowClass, $windowTitle)
-        if ($h -ne [IntPtr]::Zero) { return $h }
-        if ($Process -and $Process.HasExited) { return [IntPtr]::Zero }
+        if ($Process.HasExited) { return [IntPtr]::Zero }
+        $window = [IUKWin32]::FindOwnedWindow($ClassName, $Title, $Process.Id)
+        if ($window -ne [IntPtr]::Zero) { return $window }
         Start-Sleep -Milliseconds 100
-    } while ($sw.ElapsedMilliseconds -lt $TimeoutMs)
+    } while ($timer.ElapsedMilliseconds -lt $TimeoutMs)
     return [IntPtr]::Zero
 }
 
-function Stop-PortableMagpie {
-    $target = [System.IO.Path]::GetFullPath($MagpieExe)
-    Get-CimInstance Win32_Process -Filter "Name='Magpie.exe'" -ErrorAction SilentlyContinue | ForEach-Object {
-        try {
-            if ($_.ExecutablePath -and [System.IO.Path]::GetFullPath($_.ExecutablePath) -eq $target) {
-                Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
-            }
-        } catch {}
+function Set-CaptureForeground([IntPtr]$Window, [int]$DelayMs) {
+    [void][IUKWin32]::SetForegroundWindow($Window)
+    Start-Sleep -Milliseconds $DelayMs
+    if ([IUKWin32]::GetForegroundWindow() -ne $Window) {
+        throw 'Magpie capture could not activate its window. Keep the desktop unlocked and retry without switching windows.'
     }
 }
 
-# Magpie is single-instance. Refuse to hijack another installed Magpie process.
-$foreign = Get-CimInstance Win32_Process -Filter "Name='Magpie.exe'" -ErrorAction SilentlyContinue | Where-Object {
-    $_.ExecutablePath -and ([System.IO.Path]::GetFullPath($_.ExecutablePath) -ne [System.IO.Path]::GetFullPath($MagpieExe))
-}
-if ($foreign) { throw 'Another Magpie instance is running. Close Magpie first, then retry.' }
-Stop-PortableMagpie
-
-New-Item -ItemType Directory -Force -Path $ShotDir | Out-Null
-
-$MagpieDir = Split-Path -Parent $MagpieExe
-$MagpieConfigDir = Join-Path $MagpieDir 'config'
-$TargetMagpieConfigPath = Join-Path $MagpieConfigDir 'config.json'
-New-Item -ItemType Directory -Force -Path $MagpieConfigDir | Out-Null
-$OriginalConfigExisted = Test-Path -LiteralPath $TargetMagpieConfigPath
-$OriginalConfigBytes = if ($OriginalConfigExisted) { [IO.File]::ReadAllBytes($TargetMagpieConfigPath) } else { $null }
-
-$InputResolved = [System.IO.Path]::GetFullPath((Resolve-Path -LiteralPath $InputPath).Path)
-$InputItem = Get-Item -LiteralPath $InputResolved
-$suffix = [string]$Cfg.output_suffix
-
-function Get-OutputForFile([System.IO.FileInfo]$file, [string]$baseOutput) {
-    if ($baseOutput) {
-        if ((Test-Path -LiteralPath $baseOutput -PathType Container) -or $InputItem.PSIsContainer) {
-            New-Item -ItemType Directory -Force -Path $baseOutput | Out-Null
-            return Join-Path $baseOutput ($file.BaseName + $suffix + '.png')
-        }
-        return [System.IO.Path]::GetFullPath($baseOutput)
-    }
-    return Join-Path $file.Directory.FullName ($file.BaseName + $suffix + '.png')
+function Stop-CaptureProcess([Diagnostics.Process]$Process) {
+    if (-not $Process) { return $true }
+    try {
+        if (-not $Process.HasExited) { $Process.Kill() }
+        return $Process.WaitForExit(5000)
+    } catch {
+        if ($Process.HasExited) { return $true }
+        Write-Warning "Could not stop capture process $($Process.Id): $_"
+        return $false
+    } finally { $Process.Dispose() }
 }
 
-$files = if ($InputItem.PSIsContainer) {
-    @(Get-ChildItem -LiteralPath $InputResolved -File | Where-Object { $_.Extension.ToLowerInvariant() -in @('.png','.jpg','.jpeg','.bmp','.gif','.tif','.tiff') })
-} else { @($InputItem) }
-if ($files.Count -eq 0) { throw 'No supported images found.' }
-if ($InputItem.PSIsContainer -and -not $OutputPath) { $OutputPath = Join-Path $InputItem.Parent.FullName ($InputItem.Name + $suffix) }
-if ($InputItem.PSIsContainer) { New-Item -ItemType Directory -Force -Path $OutputPath | Out-Null }
-
-$magpieProc = $null
+$tempRoot = [IO.Path]::GetFullPath((Join-Path $Root 'temp'))
+$runtimeDir = Join-Path $tempRoot ('magpie-job-' + [guid]::NewGuid().ToString('N'))
+$runtimeExe = Join-Path $runtimeDir 'Magpie.exe'
+$shotDir = Join-Path $runtimeDir 'screenshots'
+$magpieProcess = $null
+$hasLock = $false
+$runtimeCreated = $false
+$mutex = [Threading.Mutex]::new($false, 'Local\ImageUpscaleKit.MagpieCapture')
 try {
-    $magpieConfig | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $TargetMagpieConfigPath -Encoding utf8NoBOM
-    $magpieProc = Start-Process -FilePath $MagpieExe -WorkingDirectory $MagpieDir -ArgumentList '-t' -WindowStyle Hidden -PassThru
-    Start-Sleep -Milliseconds ([int]$mag.startup_wait_ms)
-    if ($magpieProc.HasExited) { throw "Magpie exited during startup (code $($magpieProc.ExitCode)). Check $MagpieDir\logs." }
-    Write-Host "Capture: Alt+Shift+S (Magpie $($magpieVersion.FileVersion))"
-    $index = 0
-    foreach ($file in $files) {
-        $index++
-        Write-Host "[$index/$($files.Count)] MagpieFX: $($file.Name)"
+    # Magpie's singleton and shortcuts are shared by all captures in the Windows session.
+    try { $hasLock = $mutex.WaitOne(0) }
+    catch [Threading.AbandonedMutexException] { $hasLock = $true }
+    if (-not $hasLock) { throw 'Another ImageUpscaleKit Magpie capture is running in this session.' }
 
-        $title = 'IUK_ImageHost_' + [guid]::NewGuid().ToString('N')
-        $imageHostProcess = Start-PwshChild @('-NoProfile','-STA','-File',$HostScript,'-ImagePath',$file.FullName,'-WindowTitle',$title)
-        $hostOutputTask = $imageHostProcess.StandardOutput.ReadToEndAsync()
-        $hostErrorTask = $imageHostProcess.StandardError.ReadToEndAsync()
+    [void][IO.Directory]::CreateDirectory($tempRoot)
+    if ([IO.File]::GetAttributes($tempRoot) -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Magpie temporary root must be a regular directory: $tempRoot"
+    }
+    [void][IO.Directory]::CreateDirectory($runtimeDir)
+    $runtimeCreated = $true
+    Copy-IUKMagpieAssetTree $MagpieExe $runtimeExe
+    Copy-IUKMagpieAssetTree $EffectsDir (Join-Path $runtimeDir 'effects')
+    $sourceDir = Split-Path -Parent $MagpieExe
+    $assets = Join-Path $sourceDir 'assets'
+    if (Test-Path -LiteralPath $assets -PathType Container) {
+        Copy-IUKMagpieAssetTree $assets (Join-Path $runtimeDir 'assets')
+    }
+    foreach ($dependency in Get-ChildItem -LiteralPath $sourceDir -File) {
+        if ($dependency.Extension -in '.dll','.pri','.mui' -or $dependency.Name -in 'Magpie.TouchHelper.exe','TouchHelper.exe') {
+            Copy-IUKMagpieAssetTree $dependency.FullName (Join-Path $runtimeDir $dependency.Name)
+        }
+    }
+
+    # Magpie changes CWD to its EXE directory and needs config/config.json present to enter portable mode.
+    # Materialize a fresh config and regular asset copies; the original installation is only read.
+    Set-IUKMagpieCaptureConfig $magpieConfig $shotDir
+    $runtimeConfigDir = Join-Path $runtimeDir 'config'
+    [void][IO.Directory]::CreateDirectory($runtimeConfigDir)
+    [void][IO.Directory]::CreateDirectory($shotDir)
+    $magpieConfig | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath (Join-Path $runtimeConfigDir 'config.json') -Encoding utf8NoBOM
+
+    $session = [Diagnostics.Process]::GetCurrentProcess()
+    try { $sessionId = $session.SessionId }
+    finally { $session.Dispose() }
+    $existing = [Diagnostics.Process]::GetProcessesByName('Magpie')
+    try {
+        foreach ($process in $existing) {
+            if (-not $process.HasExited -and $process.SessionId -eq $sessionId) {
+                throw "Magpie is already running in this session (PID $($process.Id)). Close it before trying again."
+            }
+        }
+    } finally {
+        foreach ($process in $existing) { $process.Dispose() }
+    }
+
+    $magpieProcess = Start-Process -FilePath $runtimeExe -WorkingDirectory $runtimeDir -ArgumentList $magpieArgs -WindowStyle Hidden -PassThru
+    Start-Sleep -Milliseconds ([int]$mag.startup_wait_ms)
+    if ($magpieProcess.HasExited) { throw "Magpie exited during startup (code $($magpieProcess.ExitCode))." }
+    Write-Host "Capture: Alt+Shift+S (Magpie $magpieVersion)"
+
+    $index = 0
+    foreach ($job in $jobs) {
+        $index++
+        $fileName = [IO.Path]::GetFileName($job.input)
+        Write-Host "[$index/$($jobs.Count)] MagpieFX: $fileName"
+
+        $imageHostProcess = $null
         try {
-            $src = Wait-Window $null $title 15000 $imageHostProcess
+            $imageHostProcess = Start-PwshChild @('-NoProfile','-STA','-File',$HostScript,'-ImagePath',$job.input,'-WindowTitle',$job.windowTitle)
+            $hostOutputTask = $imageHostProcess.StandardOutput.ReadToEndAsync()
+            $hostErrorTask = $imageHostProcess.StandardError.ReadToEndAsync()
+            $src = Wait-Window '' $job.windowTitle 15000 $imageHostProcess
             if ($src -eq [IntPtr]::Zero) {
                 if ($imageHostProcess.HasExited) {
                     $hostDetails = ($hostErrorTask.GetAwaiter().GetResult() + "`n" + $hostOutputTask.GetAwaiter().GetResult()).Trim()
-                    throw "Image host exited with code $($imageHostProcess.ExitCode) for $($file.Name).`n$hostDetails"
+                    throw "Image host exited with code $($imageHostProcess.ExitCode) for $fileName.`n$hostDetails"
                 }
-                throw "Image host window did not appear within 15 seconds for $($file.Name) (PID $($imageHostProcess.Id))."
+                throw "Image host window did not appear within 15 seconds for $fileName (PID $($imageHostProcess.Id))."
             }
-            [IUKWin32]::SetForegroundWindow($src) | Out-Null
-            Start-Sleep -Milliseconds 250
-
-            # Alt+Shift+Q: windowed scaling.
+            Set-CaptureForeground $src 250
             [IUKWin32]::Hotkey([byte][char]'Q')
-            $scaleWnd = Wait-Window 'Window_Magpie_967EB565-6F73-4E94-AE53-00CC42592A22' $null 7000
-            if ($scaleWnd -eq [IntPtr]::Zero) { throw 'Magpie scaling window did not appear.' }
+            $scaleWindow = Wait-Window 'Window_Magpie_967EB565-6F73-4E94-AE53-00CC42592A22' '' 7000 $magpieProcess
+            if ($scaleWindow -eq [IntPtr]::Zero) { throw 'Magpie scaling window did not appear.' }
             Start-Sleep -Milliseconds ([int]$mag.scale_wait_ms)
 
-            # v0.13 native screenshot captures the final effect output without toolbar coordinates.
-            [IUKWin32]::SetForegroundWindow($scaleWnd) | Out-Null
-            Start-Sleep -Milliseconds 150
+            # Magpie's scaling window is non-activating. Its global hotkey captures the running scaling session.
+            Set-CaptureForeground $src 150
             [IUKWin32]::Hotkey([byte][char]'S')
-            $shot = Wait-IUKMagpieScreenshot $ShotDir $title ([int]$mag.screenshot_wait_ms)
+            $shot = Wait-IUKMagpieScreenshot $shotDir $job.windowTitle ([int]$mag.screenshot_wait_ms)
 
-            $dest = Get-OutputForFile $file $OutputPath
-            if ([IO.Path]::GetFullPath($dest) -eq $file.FullName) { throw "Output must not overwrite the input image: $dest" }
-            $parent = Split-Path -Parent $dest
-            if ($parent) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
-            Move-Item -LiteralPath $shot.FullName -Destination $dest -Force
-            Write-Host "  -> $dest" -ForegroundColor Green
-
-            # Toggle windowed scaling off before moving to the next source image.
-            [IUKWin32]::Hotkey([byte][char]'Q')
-            Start-Sleep -Milliseconds 350
+            [void][IO.Directory]::CreateDirectory((Split-Path -Parent $job.output))
+            [IO.File]::Move($shot.FullName, $job.output, $true)
+            Write-Host "  -> $($job.output)" -ForegroundColor Green
+            if ([IUKWin32]::IsWindow($scaleWindow)) { [IUKWin32]::Hotkey([byte][char]'Q') }
+        } finally {
+            if (-not (Stop-CaptureProcess $imageHostProcess)) {
+                throw "ImageHost did not exit for $fileName."
+            }
         }
-        finally {
-            if ($imageHostProcess -and -not $imageHostProcess.HasExited) { Stop-Process -Id $imageHostProcess.Id -Force -ErrorAction SilentlyContinue }
+
+        # Closing the source should also close its scaling window before the next image starts.
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        while ([IUKWin32]::IsWindow($scaleWindow) -and $timer.ElapsedMilliseconds -lt 3000) {
+            Start-Sleep -Milliseconds 100
+        }
+        if ([IUKWin32]::IsWindow($scaleWindow)) { throw 'Magpie did not release the scaling window after ImageHost exited.' }
+    }
+} catch {
+    if ($magpieProcess) {
+        $log = Join-Path $runtimeDir 'logs\magpie.log'
+        if (Test-Path -LiteralPath $log -PathType Leaf) {
+            $logTail = Get-Content -LiteralPath $log -Encoding UTF8 -Tail 12 -ErrorAction SilentlyContinue
+            if ($logTail) { Write-Warning ($logTail -join "`n") }
         }
     }
-}
-finally {
-    if ($magpieProc -and -not $magpieProc.HasExited) { Stop-Process -Id $magpieProc.Id -Force -ErrorAction SilentlyContinue }
-    # Terminate all portable instances before restoring, to prevent a late config write.
-    Stop-PortableMagpie
-    if ($OriginalConfigExisted) {
-        [IO.File]::WriteAllBytes($TargetMagpieConfigPath, $OriginalConfigBytes)
-    } else {
-        Remove-Item -LiteralPath $TargetMagpieConfigPath -Force -ErrorAction SilentlyContinue
+    throw
+} finally {
+    try {
+        $stopped = Stop-CaptureProcess $magpieProcess
+        if ($runtimeCreated) {
+            if ($stopped -and $runtimeDir.StartsWith($tempRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+                try { Remove-Item -LiteralPath $runtimeDir -Recurse -Force -ErrorAction Stop }
+                catch { Write-Warning "Magpie runtime could not be cleaned up: $runtimeDir. $_" }
+            } else {
+                Write-Warning "Magpie runtime could not be cleaned up: $runtimeDir"
+            }
+        }
+    } finally {
+        if ($hasLock) { $mutex.ReleaseMutex() }
+        $mutex.Dispose()
     }
 }

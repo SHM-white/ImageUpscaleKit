@@ -17,6 +17,48 @@ function Get-IUKDefaultLocalConfig {
     }
 }
 
+function Resolve-IUKFilePath([string]$Path, [string]$BasePath = (Get-Location).ProviderPath) {
+    return [IO.Path]::GetFullPath($Path, $BasePath)
+}
+
+function Get-IUKImageInputs([string]$Path, [string[]]$Extensions, [switch]$RequireSupportedExtension) {
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path)) {
+        throw "输入路径不存在 / Input path does not exist: $Path"
+    }
+    $item = Get-Item -LiteralPath $Path
+    $files = if ($item.PSIsContainer) {
+        Get-ChildItem -LiteralPath $item.FullName -File |
+            Where-Object { -not $Extensions -or $_.Extension -in $Extensions } |
+            Sort-Object Name
+    } else {
+        if ($RequireSupportedExtension -and $item.Extension -notin $Extensions) {
+            throw "不支持的输入格式 / Unsupported image format: $($item.Extension). Use $($Extensions -join ', ')."
+        }
+        $item
+    }
+    if (-not $files) { throw "未找到可处理的图片 / No supported images found: $($item.FullName)" }
+    return @{ Item = $item; Files = @($files) }
+}
+
+function Get-IUKSiblingOutputPath([IO.DirectoryInfo]$InputDirectory, [string]$Suffix) {
+    if (-not $InputDirectory.Parent) {
+        throw "请为根目录输入指定 -OutputPath / Specify -OutputPath when the input is a drive or share root: $($InputDirectory.FullName)"
+    }
+    return Join-Path $InputDirectory.Parent.FullName ($InputDirectory.Name + $Suffix)
+}
+
+function Write-IUKDryRunPlan([string]$Engine, [string[]]$ConfigSources, [string]$InputPath, [string]$OutputPath, [object[]]$Files, $Invocation) {
+    [ordered]@{
+        mode = 'dry-run'
+        engine = $Engine
+        configSources = $ConfigSources
+        inputPath = $InputPath
+        outputPath = $OutputPath
+        files = $Files
+        invocation = $Invocation
+    } | ConvertTo-Json -Depth 100
+}
+
 function Normalize-IUKLocalConfig($Obj) {
     $def = Get-IUKDefaultLocalConfig
     if ($null -eq $Obj) { return $def }
@@ -59,10 +101,12 @@ function Get-IUKConfig {
     $localPath = Join-Path $Root 'config.local.json'
     $localExists = Test-Path -LiteralPath $localPath -PathType Leaf
     $local = $null
+    $localSource = 'Built-in ComfyUI instance defaults'
     if ($localExists) {
         try {
             $rawLocal = Get-Content -LiteralPath $localPath -Raw -Encoding UTF8 | ConvertFrom-Json
             $local = Normalize-IUKLocalConfig $rawLocal
+            $localSource = $localPath
         } catch {
             $local = Get-IUKDefaultLocalConfig
         }
@@ -76,6 +120,7 @@ function Get-IUKConfig {
         SharedPath = $sharedPath
         LocalPath = $localPath
         LocalExists = $localExists
+        LocalSource = $localSource
     }
 }
 

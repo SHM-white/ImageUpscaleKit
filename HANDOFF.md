@@ -1,5 +1,11 @@
 # ImageUpscaleKit 交接文档
 
+## Round 1
+
+- Magpie 桥接从 `temp\magpie-job-*` 启动便携副本，生成隔离配置。原配置只用于读取方案，Windows 会话互斥锁串行化快捷键捕获。
+- `versions.json` 集中管理四个本地后端的版本、包和 SHA-256。默认 `fixed`，可按后端启用 `latest`。安装入口及校验边界见 [README](README.md#安装版本策略)。
+- `Upscale.ps1 -DryRun` 共用五个后端的参数和路径计算，输出 JSON 计划。命令示例见 [README](README.md#离线预览)。
+
 ## Magpie 原生快捷键截图更新（2026-10-15）
 
 - 新增 `Setup-Magpie.ps1`，`Setup.cmd -Engine magpie` 可仅升级 Magpie；固定官方 v0.13.0-preview02 x64，校验 SHA-256。替换前完整备份到 `bin/magpie-backup-*`，保留 config 和额外的自定义 HLSL/include。
@@ -292,7 +298,7 @@ bin\magpie\config\config.json
    - screenshot directory
    - toolbar state
 5. 启动 Magpie 处理。
-6. `finally` 中恢复原来的 config 文件。
+6. 进程退出后清理隔离运行目录。原配置始终只读。
 
 因此设计目标是：**最大程度保留 Magpie 原有 effect chain 和参数**。
 
@@ -495,9 +501,7 @@ Magpie v0.12.1 没有适合当前脚本直接调用的“静态图片 CLI 截图
 
 ### 10.3 Magpie 单实例
 
-当前脚本会检查 `Magpie.exe`。
-
-如果检测到其他路径下的 Magpie 正在运行，会拒绝继续，避免劫持用户已有实例。
+桥接用 Windows 会话互斥锁避免并发捕获。检测到本会话已有 Magpie 时停止本次任务，并仅清理桥接启动的进程。
 
 ### 10.4 输出尺寸语义
 
@@ -608,54 +612,7 @@ UTF-8 without BOM
 
 ## 13. Setup 当前行为
 
-`Setup.ps1` 自动下载：
-
-### Real-ESRGAN
-
-```text
-realesrgan-ncnn-vulkan-20220424-windows.zip
-```
-
-来源：官方 Real-ESRGAN release。
-
-### Magpie
-
-当前固定：
-
-```text
-Magpie v0.12.1 x64 portable
-```
-
-下载后放到：
-
-```text
-bin\magpie
-```
-
-并检查：
-
-```text
-bin\magpie\effects\*.hlsl
-```
-
-是否存在。
-
-### 后续建议
-
-Setup 不要永久写死版本，改成：
-
-```json
-"magpie_version": "v0.12.1"
-```
-
-或增加：
-
-```text
-latest stable
-fixed version
-```
-
-两种策略。
+`Setup.cmd -Engine all` 安装四个本地后端并汇总结果。`versions.json` 中的 `fixed` 与 `latest` 策略共用下载、哈希校验、解压和安装逻辑。
 
 ---
 
@@ -670,10 +627,9 @@ fixed version
 
    - 目前主要验证的是数据结构兼容思路。
    - 不同 Magpie 配置版本可能存在 schema 差异。
-3. **Magpie config 恢复**
+3. **Magpie 便携目录隔离**
 
-   - 已放在 `finally` 中恢复。
-   - 建议进一步改成独立临时 portable 目录，完全避免动原 config。
+   - 后续实机核对正常结束、捕获失败和 PowerShell 被强制结束时的原配置 SHA-256。
 4. **截图坐标 hack**
 
    - DPI、Magpie 版本、工具栏布局变化都可能影响。
@@ -710,6 +666,8 @@ fixed version
 5. 验证 Magpie `mode` 读取官方 config。
 
 ### P1：Magpie bridge 去 hack
+
+配置目录隔离已实现。后续可区分正常退出与强制退出后遗留的任务目录，并回收失效目录。
 
 优先解决：
 

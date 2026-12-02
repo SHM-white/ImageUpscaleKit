@@ -1,10 +1,12 @@
 # Image Upscale Kit
 
-Windows 便携图片超分工具，支持三个后端：
+Windows 便携图片超分工具，支持四个本地后端和 ComfyUI：
 
 - **Anime4KCPP / ACNet**：直接读取图片并输出 2× PNG，支持单图、批处理、CPU / CUDA / OpenCL。
 - **NCNN / Real-ESRGAN**：`.param + .bin` 模型。
 - **MagpieFX**：直接调用官方 Magpie v0.13.0-preview02（预览版），通过 `Alt+Shift+S` 保存原生超分截图，动态扫描全部 HLSL，并且**优先直接兼容 Magpie 自己的 `config.json`**。
+- **Real-CUGAN / NCNN Vulkan**：支持多种降噪档位和 2×、3×、4× 模型。
+- **ComfyUI**：通过单独配置的服务执行工作流。
 
 ## Magpie 快捷键截图流程（2026-10-15）
 
@@ -15,11 +17,11 @@ GUI 选择 `magpie` 后，单图和文件夹批量处理均使用以下流程：
 1. 以 1:1 图片窗口交给 Magpie，`Alt+Shift+Q` 启动窗口化缩放。
 2. 等待渲染，通过 `Alt+Shift+S` 保存最后一个 effect 的输出；无需移动鼠标或校准工具栏位置。
 3. 根据本张图片的唯一窗口标题匹配截图，等待 PNG 写完且可读取后保存到输出路径。
-4. 关闭缩放并处理下一张；成功或运行中出错均恢复原始配置文件的完整字节。
+4. 关闭缩放并处理下一张。每次运行从独立的便携目录启动，进程退出后清理该目录。
 
 尺寸限制：原生快捷键截取的是 Magpie 最终渲染结果，包含其为适配缩放窗口追加的重采样。因此选择名称含 `2x` / `4x` 的 effect 或预设不保证输出文件恰好为对应倍数；窗口大小和显示环境仍会影响最终尺寸。需要固定 2× 文件输出时可使用 Anime4KCPP 后端。
 
-运行时适配 0.13 的 profile 级截图目录和文件名模板，并移除临时配置中会覆盖它们的旧 overlay 字段。截图按任务隔离在 `temp\magpie_screenshots\`，超时可检查该目录及 Magpie 日志。低于 0.13 的后端会提示升级。
+运行时适配 0.13 的 profile 级截图目录和文件名模板，并移除临时配置中会覆盖它们的旧 overlay 字段。截图、配置和日志位于同一个 `temp\magpie-job-*` 目录内，失败时终端会显示可读取的日志末尾。强制结束 PowerShell 后，如果有残留的 Magpie 或 ImageHost 进程，结束对应进程后可手动删除该任务目录。
 
 版本依据：[官方预览版发布页](https://github.com/Blinue/Magpie/releases/tag/v0.13.0-preview02)、[快捷键更新说明](https://github.com/Blinue/Magpie/releases/tag/v0.13.0-preview01)。
 
@@ -29,7 +31,7 @@ GUI 选择 `magpie` 后，单图和文件夹批量处理均使用以下流程：
 
 ## ACNet 2×（新增，当前默认）
 
-双击 `Run-GUI.cmd`，引擎选择 `anime4kcpp`。默认模型 `acnet-legacy-gan`、处理器 `auto`、设备 `0`；模型下拉框从已安装 CLI 扫描全部内置模型，包括 ACNet、ARNet、ArtCNN、FSRCNNX；刷新时保留当前选择。
+双击 `Run-GUI.cmd`，引擎选择 `anime4kcpp`。`config.json` 默认使用模型 `acnet-legacy-gan`、处理器 `cuda` 和设备 `0`。模型下拉框从已安装 CLI 扫描全部内置模型，包括 ACNet、ARNet、ArtCNN、FSRCNNX，刷新时保留当前选择。
 
 - `acnet-legacy-gan`：细节增强，先用它比较线条表现。
 - `acnet-legacy-hdn0`：中等降噪；HDN1～3 降噪逐步增强。
@@ -45,7 +47,7 @@ pwsh -NoProfile -File .\Setup-Anime4KCPP.ps1
 # 或：Setup.cmd -Engine anime4kcpp
 ```
 
-`Setup.cmd` 不带参数时安装全部三个后端。安装器固定官方 v3.2.0 Windows x64 CLI，并校验 SHA-256；模型内置，无需 NCNN .param/.bin。
+默认策略固定安装官方 v3.2.0 Windows x64 CLI 并校验 SHA-256。模型已内置。
 
 ```powershell
 pwsh -NoProfile -File .\Upscale.ps1 -Engine anime4kcpp -InputPath .\input -Model acnet-legacy-gan -Scale 2 -AcProcessor auto -AcDevice 0
@@ -59,10 +61,32 @@ pwsh -NoProfile -File .\Upscale.ps1 -Engine anime4kcpp -InputPath .\input -Model
 ## 首次使用
 
 1. 安装 PowerShell 7。
-2. 双击 `Setup.cmd`，下载 Anime4KCPP、Real-ESRGAN NCNN 与官方 Magpie。
+2. 双击 `Setup.cmd`，安装 Real-ESRGAN NCNN、Anime4KCPP、Magpie 和 Real-CUGAN。
 3. 双击 `Run-GUI.cmd`。
 
 > GUI 使用 `pwsh -STA`，输入/输出文件夹选择器已修复。
+
+### 安装版本策略
+
+`Setup.cmd -Engine all` 会逐一安装四个本地后端并汇总结果。也可指定 `ncnn`、`anime4kcpp`、`magpie` 或 `realcugan`。找到的旧安装会备份到 `bin` 内，NCNN 备份被替换的程序、DLL 和模型，Magpie 升级会保留原配置和额外的 HLSL 文件。
+
+- `versions.json` 默认使用 `fixed`。更新固定版本时同步修改 `version`、`url`、`archive` 和经独立核对的 `sha256`。下载或本地 ZIP 都先校验，再解压和替换。NCNN 的固定摘要可追溯到两个发布构建清单。[Coccinelle Player](https://github.com/TermWay/coccinelle-player/blob/main/install-realesrgan.bat) · [Takedawn](https://github.com/xenophobentx/takedawn/blob/main/tools/release/pins.env)
+- 将某一项的 `strategy` 改为 `latest` 后，安装器从 GitHub Releases 中查找首个匹配 `asset_pattern` 的 Windows 包。只有已发布版本参与选择，Magpie 项默认允许预览版。已固定的同名同版本包继续使用本地 SHA-256，新包要求 GitHub API 提供 SHA-256；缺少摘要、匹配多个包或校验不符都会中止。新包的摘要与下载地址同由 GitHub 提供，固定策略更适合需要可复现安装或独立验证的环境。
+- 已下载 Real-CUGAN 固定版 ZIP 可用 `pwsh -NoProfile -File .\Setup-RealCUGAN.ps1 -LocalArchive "D:\下载\realcugan.zip"` 安装，并沿用清单中的固定摘要。
+
+### 离线预览
+
+给 `Upscale.ps1` 加 `-DryRun` 可读取配置、枚举已有输入并以 JSON 输出计划。计划列出每张图的预计输出、原生命令的参数数组或 ComfyUI 的工作流映射。预览期间只读本地信息，后端程序、ImageHost 和 ComfyUI 请求均留到实际运行。缺少输入时会提示路径不存在。Magpie 若尚未安装 effects，预览会标记需要延后解析的效果族和自动倍率。
+
+```powershell
+pwsh -NoProfile -File .\Upscale.ps1 -DryRun -Engine ncnn -InputPath ".\样图\示例 01.png"
+pwsh -NoProfile -File .\Upscale.ps1 -DryRun -Engine anime4kcpp -InputPath ".\样图" -AcBatchSize 8 -ExistingOutput rename
+pwsh -NoProfile -File .\Upscale.ps1 -DryRun -Engine magpie -InputPath ".\样图" -MagpiePreset "Lanczos x2"
+pwsh -NoProfile -File .\Upscale.ps1 -DryRun -Engine realcugan -InputPath ".\样图" -Model models-se -Scale 2 -NoiseLevel 0
+pwsh -NoProfile -File .\Upscale.ps1 -DryRun -Engine comfyui -InputPath ".\样图" -ComfyPreset realesrgan_anime_x4
+```
+
+`-AcProcessor`、`-AcDevice`、`-AcBatchSize` 和 `-ExistingOutput` 仅用于 Anime4KCPP。`-NoiseLevel` 和 `-SyncGap` 仅用于 Real-CUGAN。`-Tile`、`-Gpu`、`-Threads`、`-Format`、`-Tta`、`-NoTta` 和 `-VerboseLog` 适用于两个 NCNN Vulkan 后端。Magpie 使用 `-Magpie*`，ComfyUI 使用 `-Comfy*`；如需指定 ComfyUI 模型或倍率，请使用工作流映射接受的参数。
 
 ---
 
@@ -97,11 +121,9 @@ bin\magpie\config\config.json
 
 处理时，工具会：
 
-1. 读取你的 Magpie `config.json`
-2. 临时写入一份运行时配置（只改截图目录、快捷键、当前选中的 mode）
-3. 处理完后**恢复原来的 `config.json`**
-
-所以不会把你的 Magpie 配置永久改坏。
+1. 只读加载你的 Magpie `config.json`，取出选中的缩放方案。
+2. 把执行文件和所需资源复制到独立目录，在其中生成 UTF-8 无 BOM 的 `config\config.json`。Magpie 使用该文件识别便携模式。[Magpie v0.13.0-preview02 配置源码](https://github.com/Blinue/Magpie/blob/v0.13.0-preview02/src/Magpie/AppSettings.cpp#L218)
+3. 只清理本次启动的进程和临时目录。Windows 会话内的互斥锁防止多个桥接任务争用 Magpie 快捷键。
 
 ---
 

@@ -2,13 +2,12 @@ $Script:IUKTierOrder = @('US','S','M','L','VL','UL','2x','3x','4x','Default')
 
 function Get-IUKMagpieEffects([string]$EffectsDir) {
     if (-not (Test-Path -LiteralPath $EffectsDir -PathType Container)) { return @() }
-    $base = [System.IO.Path]::GetFullPath($EffectsDir).TrimEnd([char]'\')
+    $base = (Get-Item -LiteralPath $EffectsDir).FullName
     @(
         Get-ChildItem -LiteralPath $base -Recurse -Filter '*.hlsl' -File |
         ForEach-Object {
-            $full = [System.IO.Path]::GetFullPath($_.FullName)
-            $rel = $full.Substring($base.Length).TrimStart([char]'\',[char]'/')
-            [System.IO.Path]::ChangeExtension($rel,$null).TrimEnd('.') -replace '/','\'
+            $relative = [IO.Path]::GetRelativePath($base, $_.FullName)
+            $relative.Substring(0, $relative.Length - $_.Extension.Length) -replace '/','\'
         } | Sort-Object -Unique
     )
 }
@@ -135,7 +134,7 @@ function Get-IUKUnifiedModeTiers([string]$ConfigFile,[string]$ModeFile,[string]$
     return @(Get-IUKModeTiers $ModeFile $ModeName $EffectsDir)
 }
 
-function Resolve-IUKModeEffects([string]$ModeFile,[string]$ModeName,[string]$Tier,[string]$EffectsDir) {
+function Resolve-IUKModeEffects([string]$ModeFile,[string]$ModeName,[string]$Tier,[string]$EffectsDir,[switch]$AllowMissingEffectsDir) {
     $m = Read-IUKModeFile $ModeFile
     $mode = @($m.scalingModes | Where-Object { [string]$_.name -eq $ModeName }) | Select-Object -First 1
     if (-not $mode) { throw "Magpie scaling mode not found: $ModeName" }
@@ -146,6 +145,7 @@ function Resolve-IUKModeEffects([string]$ModeFile,[string]$ModeName,[string]$Tie
         return @($p.Value.effects)
     }
     if ($mode.autoFamily) {
+        if ($AllowMissingEffectsDir -and -not (Test-Path -LiteralPath $EffectsDir -PathType Container)) { return }
         $family=[string]$mode.autoFamily
         $fam = @(Get-IUKMagpieFamilies $EffectsDir | Where-Object Family -eq $family) | Select-Object -First 1
         if (-not $fam) { throw "No installed HLSL variants found for family: $family" }
@@ -156,6 +156,20 @@ function Resolve-IUKModeEffects([string]$ModeFile,[string]$ModeName,[string]$Tie
         return @([pscustomobject]@{name=$effect})
     }
     return @($mode.effects)
+}
+
+function Copy-IUKMagpieAssetTree([string]$Source, [string]$Destination) {
+    if ([IO.File]::GetAttributes($Source) -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Magpie runtime asset points to another location: $Source. Use a regular directory or file."
+    }
+    if ([IO.Directory]::Exists($Source)) {
+        [void][IO.Directory]::CreateDirectory($Destination)
+        foreach ($path in [IO.Directory]::EnumerateFileSystemEntries($Source)) {
+            Copy-IUKMagpieAssetTree $path (Join-Path $Destination ([IO.Path]::GetFileName($path)))
+        }
+    } else {
+        [IO.File]::Copy($Source, $Destination)
+    }
 }
 
 function Resolve-IUKUnifiedModeEffects([string]$ConfigFile,[string]$ModeFile,[string]$ModeName,[string]$Tier,[string]$EffectsDir) {
@@ -226,7 +240,7 @@ function Wait-IUKMagpieScreenshot([string]$ShotDir, [string]$WindowTitle, [int]$
                 if ($stream.Length -lt 20) { continue }
                 [void]$stream.Seek(-12, [IO.SeekOrigin]::End)
                 $tail = [byte[]]::new(12)
-                [void]$stream.Read($tail, 0, 12)
+                if ($stream.Read($tail, 0, $tail.Length) -ne $tail.Length) { continue }
                 if ([Convert]::ToHexString($tail) -ne '0000000049454E44AE426082') { continue }
                 $stream.Position = 0
                 $image = [Drawing.Image]::FromStream($stream, $false, $true)

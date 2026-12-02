@@ -29,7 +29,8 @@ param(
     [hashtable]$ComfyParams,
     [string]$ComfyParamsJson,
     [ValidateSet(-1,0,1,2,3)] [int]$NoiseLevel = -1,
-    [ValidateRange(0,3)] [int]$SyncGap = 3
+    [ValidateRange(0,3)] [int]$SyncGap = 3,
+    [switch]$DryRun
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,18 +39,37 @@ try {
     [Console]::OutputEncoding = $utf8NoBom
     $OutputEncoding = $utf8NoBom
 } catch {}
-$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Root = $PSScriptRoot
+. (Join-Path $Root 'ConfigHelpers.ps1')
 $ConfigPath = Join-Path $Root 'config.json'
-$Cfg = Get-Content $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$Cfg = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if (-not $Engine) { $Engine = [string]$Cfg.engine }
 
-if ($PSBoundParameters.ContainsKey('AcBatchSize') -and $Engine -ne 'anime4kcpp') { throw 'AcBatchSize applies only to Anime4KCPP.' }
-if ($ExistingOutput -and $Engine -ne 'anime4kcpp') { throw 'ExistingOutput currently applies only to the Anime4KCPP backend.' }
-if ($PSBoundParameters.ContainsKey('NoiseLevel') -and $Engine -ne 'realcugan') { throw 'NoiseLevel applies only to Real-CUGAN.' }
-if ($PSBoundParameters.ContainsKey('SyncGap') -and $Engine -ne 'realcugan') { throw 'SyncGap applies only to Real-CUGAN.' }
+if ($Engine -notin 'ncnn','magpie','anime4kcpp','comfyui','realcugan') {
+    throw "无效的引擎 / Invalid engine setting '$Engine' in $ConfigPath. Use ncnn, magpie, anime4kcpp, comfyui or realcugan."
+}
+$parameterGroups = @(
+    @{ Names = 'AcProcessor','AcDevice','AcBatchSize','ExistingOutput'; Engines = 'anime4kcpp' }
+    @{ Names = 'MagpieSelectionType','MagpieMode','MagpieFamily','MagpieTier','MagpieEffect','MagpiePreset'; Engines = 'magpie' }
+    @{ Names = 'ComfyEndpoint','ComfyInstance','ComfyPreset','ComfyWorkflow','ComfyWorkflowMap','ComfyParams','ComfyParamsJson'; Engines = 'comfyui' }
+    @{ Names = 'NoiseLevel','SyncGap'; Engines = 'realcugan' }
+    @{ Names = 'Tile','Gpu','Threads','Format','Tta','NoTta','VerboseLog'; Engines = 'ncnn','realcugan' }
+    @{ Names = 'Model'; Engines = 'ncnn','anime4kcpp','realcugan' }
+    @{ Names = 'Scale'; Engines = 'ncnn','anime4kcpp','magpie','realcugan' }
+)
+foreach ($group in $parameterGroups) {
+    if ($Engine -in $group.Engines) { continue }
+    foreach ($name in $group.Names) {
+        if ($PSBoundParameters.ContainsKey($name)) {
+            throw "参数 -$name 仅适用于 / Parameter -$name is supported by $($group.Engines -join ', '); selected engine: $Engine."
+        }
+    }
+}
+if ($Tta -and $NoTta) { throw '参数冲突 / Conflicting parameters: choose either -Tta or -NoTta.' }
+if ($Tile -lt -1) { throw '无效的分块大小 / Invalid -Tile. Use -1 for the default, 0 for auto, or a positive size.' }
 if ($Engine -eq 'anime4kcpp') {
-    if ($Scale -and $Scale -notin @('auto','2')) { throw 'Anime4KCPP currently supports 2x output in this kit.' }
-    $acParams = @{ InputPath=$InputPath; Device=$AcDevice }
+    if ($Scale -and $Scale -notin 'auto','2') { throw 'Anime4KCPP 仅支持 2× / Anime4KCPP accepts -Scale 2 or auto.' }
+    $acParams = @{ InputPath=$InputPath; Device=$AcDevice; DryRun=$DryRun }
     if ($OutputPath) { $acParams.OutputPath=$OutputPath }
     if ($Model) { $acParams.Model=$Model }
     if ($AcProcessor) { $acParams.Processor=$AcProcessor }
@@ -60,22 +80,31 @@ if ($Engine -eq 'anime4kcpp') {
 }
 if ($Engine -eq 'magpie') {
     # PowerShell script calls require a hashtable for named parameter splatting.
-    $bridgeParams = @{ InputPath = $InputPath }
+    $bridgeParams = @{ InputPath = $InputPath; DryRun = $DryRun }
     if ($OutputPath) { $bridgeParams.OutputPath = $OutputPath }
     if ($Scale) { $bridgeParams.TargetScale = $Scale }
     if ($MagpiePreset) { $bridgeParams.Preset = $MagpiePreset }
     else {
+        $requestedSelections = @(
+            if ($MagpieMode) { 'mode' }
+            if ($MagpieFamily) { 'family' }
+            if ($MagpieEffect) { 'effect' }
+        )
+        if ($requestedSelections.Count -gt 1 -or ($MagpieSelectionType -and $requestedSelections.Count -and $requestedSelections[0] -ne $MagpieSelectionType)) {
+            throw 'Magpie 参数冲突 / Choose one of -MagpieMode, -MagpieFamily or -MagpieEffect, matching -MagpieSelectionType.'
+        }
         if ($MagpieSelectionType) { $bridgeParams.SelectionType = $MagpieSelectionType }
+        elseif ($requestedSelections.Count) { $bridgeParams.SelectionType = $requestedSelections[0] }
         if ($MagpieMode) { $bridgeParams.Mode = $MagpieMode }
         if ($MagpieFamily) { $bridgeParams.Family = $MagpieFamily }
         if ($MagpieTier) { $bridgeParams.Tier = $MagpieTier }
         if ($MagpieEffect) { $bridgeParams.Effect = $MagpieEffect }
     }
     & (Join-Path $Root 'MagpieBridge.ps1') @bridgeParams
-    exit $LASTEXITCODE
+    return
 }
 if ($Engine -eq 'comfyui') {
-    $comfyParamsSplat = @{ InputPath = $InputPath }
+    $comfyParamsSplat = @{ InputPath = $InputPath; DryRun = $DryRun }
     if ($OutputPath) { $comfyParamsSplat.OutputPath = $OutputPath }
     if ($ComfyEndpoint) { $comfyParamsSplat.ApiUrl = $ComfyEndpoint }
     if ($ComfyInstance) { $comfyParamsSplat.InstanceName = $ComfyInstance }
@@ -84,10 +113,10 @@ if ($Engine -eq 'comfyui') {
     if ($ComfyWorkflowMap) { $comfyParamsSplat.WorkflowMapPath = $ComfyWorkflowMap }
     $mergedComfyParams = @{}
     if ($ComfyParamsJson) {
-        $parsedJson = $ComfyParamsJson | ConvertFrom-Json -AsHashtable
-        if ($parsedJson) {
-            foreach ($k in $parsedJson.Keys) { $mergedComfyParams[$k] = $parsedJson[$k] }
-        }
+        try { $parsedJson = ConvertFrom-Json -InputObject $ComfyParamsJson -AsHashtable -NoEnumerate }
+        catch { throw "无效的 JSON / Invalid -ComfyParamsJson: $($_.Exception.Message)" }
+        if ($parsedJson -isnot [System.Collections.IDictionary]) { throw '-ComfyParamsJson 必须是 JSON 对象 / must be a JSON object.' }
+        foreach ($k in $parsedJson.Keys) { $mergedComfyParams[$k] = $parsedJson[$k] }
     }
     if ($ComfyParams) {
         foreach ($k in $ComfyParams.Keys) { $mergedComfyParams[$k] = $ComfyParams[$k] }
@@ -97,7 +126,7 @@ if ($Engine -eq 'comfyui') {
     return
 }
 if ($Engine -eq 'realcugan') {
-    $rcParams = @{ InputPath = $InputPath }
+    $rcParams = @{ InputPath = $InputPath; DryRun = $DryRun }
     if ($OutputPath) { $rcParams.OutputPath = $OutputPath }
     if ($Model) { $rcParams.Model = $Model }
     if ($Scale -and $Scale -ne 'auto') { $rcParams.Scale = $Scale }
@@ -114,14 +143,13 @@ if ($Engine -eq 'realcugan') {
 }
 
 $n = $Cfg.ncnn
-function Resolve-KitPath([string]$p) { if ([IO.Path]::IsPathRooted($p)) { return $p }; return [IO.Path]::GetFullPath((Join-Path $Root $p)) }
 function Detect-Scale([string]$Name) { if ($Name -match '(?i)(?:^|[^0-9])([234])x') { return $Matches[1] }; if ($Name -match '(?i)x([234])(?:[^0-9]|$)') { return $Matches[1] }; return '4' }
 
-$Backend = Resolve-KitPath ([string]$n.backend_path)
-$ModelDir = Resolve-KitPath ([string]$n.model_dir)
-if (-not (Test-Path $Backend)) { throw "NCNN backend not installed: $Backend`nRun Setup.cmd first." }
-if (-not (Test-Path $InputPath)) { throw "Input does not exist: $InputPath" }
-$InputPath = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $InputPath).Path)
+$inputs = Get-IUKImageInputs $InputPath
+$InputItem = $inputs.Item
+$InputPath = $InputItem.FullName
+$Backend = Resolve-IUKFilePath ([string]$n.backend_path) $Root
+$ModelDir = Resolve-IUKFilePath ([string]$n.model_dir) $Root
 if (-not $Model) { $Model = [string]$n.model }
 if (-not $Scale) { $Scale = [string]$n.scale }
 if (-not $Gpu) { $Gpu = [string]$n.gpu }
@@ -129,28 +157,71 @@ if (-not $Threads) { $Threads = [string]$n.threads }
 if (-not $Format) { $Format = [string]$n.format }
 if ($Tile -lt 0) { $Tile = [int]$n.tile }
 if ($Scale -eq 'auto' -or [string]::IsNullOrWhiteSpace($Scale)) { $Scale = Detect-Scale $Model }
+if ($Scale -notin '2','3','4') { throw 'NCNN 仅支持 2×、3×、4× / NCNN accepts -Scale auto, 2, 3 or 4.' }
+if ($Format -notin 'png','jpg','webp') { throw '无效的输出格式 / Invalid NCNN -Format. Use png, jpg or webp.' }
+if ($Tile -ne 0 -and $Tile -lt 32) { throw 'NCNN 分块大小须为 0 或至少 32 / NCNN -Tile must be 0 or at least 32.' }
+if ($Gpu -and $Gpu -ne 'auto' -and $Gpu -notmatch '\A[0-9]+(?:,[0-9]+)*\z') {
+    throw '无效的 GPU 编号 / NCNN -Gpu must be auto or a comma-separated list of nonnegative GPU indices.'
+}
+if ($Threads -and $Threads -notmatch '\A0*[1-9][0-9]*:0*[1-9][0-9]*(?:,0*[1-9][0-9]*)*:0*[1-9][0-9]*\z') {
+    throw '无效的线程设置 / NCNN -Threads uses load:process:save counts, such as 1:2:2. Use commas for per-GPU process counts.'
+}
+$Format = $Format.ToLowerInvariant()
 if ($Tta) { $UseTta=$true } elseif ($NoTta) { $UseTta=$false } else { $UseTta=[bool]$n.tta }
 $UseVerbose = $VerboseLog -or [bool]$n.verbose
-if (-not (Test-Path (Join-Path $ModelDir ($Model+'.param'))) -or -not (Test-Path (Join-Path $ModelDir ($Model+'.bin')))) { throw "Model pair not found: $Model" }
+$modelFile = if ($Model -eq 'realesr-animevideov3') { "$Model-x$Scale" } else { $Model }
+$modelPaths = @((Join-Path $ModelDir ($modelFile+'.param')), (Join-Path $ModelDir ($modelFile+'.bin')))
 
-$InputItem=Get-Item -LiteralPath $InputPath
 if (-not $OutputPath) {
     $Suffix=[string]$Cfg.output_suffix
-    if ($InputItem.PSIsContainer) { $OutputPath=Join-Path $InputItem.Parent.FullName ($InputItem.Name+$Suffix) }
+    if ($InputItem.PSIsContainer) { $OutputPath = Get-IUKSiblingOutputPath $InputItem $Suffix }
     else { $OutputPath=Join-Path $InputItem.Directory.FullName ($InputItem.BaseName+$Suffix+'.'+$Format) }
 }
-$OutputPath=[IO.Path]::GetFullPath($OutputPath)
-if ($InputItem.PSIsContainer) { New-Item -ItemType Directory -Force -Path $OutputPath | Out-Null } else { $p=Split-Path -Parent $OutputPath; if ($p) { New-Item -ItemType Directory -Force -Path $p | Out-Null } }
-$Args=@('-i',$InputPath,'-o',$OutputPath,'-m',$ModelDir,'-n',$Model,'-s',$Scale,'-t',[string]$Tile)
-if ($Gpu -and $Gpu -ne 'auto') { $Args+=@('-g',$Gpu) }
-if ($Threads) { $Args+=@('-j',$Threads) }
-if ($Format) { $Args+=@('-f',$Format) }
-if ($UseTta) { $Args+='-x' }
-if ($UseVerbose) { $Args+='-v' }
+$OutputPath = Resolve-IUKFilePath $OutputPath
+if (([IO.Path]::TrimEndingDirectorySeparator($InputPath) -eq [IO.Path]::TrimEndingDirectorySeparator($OutputPath)) -or
+    ($InputItem.PSIsContainer -and (Test-Path -LiteralPath $OutputPath -PathType Leaf)) -or
+    (-not $InputItem.PSIsContainer -and (Test-Path -LiteralPath $OutputPath -PathType Container))) {
+    throw "NCNN 要求不同且类型相同的输入与输出路径 / Use distinct paths of the same type (both files or both directories): $OutputPath"
+}
+if (-not $InputItem.PSIsContainer -and [IO.Path]::GetExtension($OutputPath) -notin '.png','.jpg','.jpeg','.webp') {
+    throw 'NCNN 输出文件须为 PNG、JPEG 或 WebP / NCNN output file must end in .png, .jpg, .jpeg or .webp.'
+}
+$cliArgs = @('-i',$InputPath,'-o',$OutputPath,'-m',$ModelDir,'-n',$Model,'-s',$Scale,'-t',[string]$Tile)
+if ($Gpu -and $Gpu -ne 'auto') { $cliArgs += @('-g',$Gpu) }
+if ($Threads) { $cliArgs += @('-j',$Threads) }
+$cliArgs += @('-f',$Format)
+if ($UseTta) { $cliArgs += '-x' }
+if ($UseVerbose) { $cliArgs += '-v' }
+$backendExists = Test-Path -LiteralPath $Backend -PathType Leaf
+$missingModels = @($modelPaths | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
+if ($DryRun) {
+    # The native directory scan considers every regular file, in ordinal filename order.
+    $names = [string[]]$inputs.Files.Name
+    [Array]::Sort($names, [StringComparer]::Ordinal)
+    $lastStem = ''
+    $jobs = foreach ($name in $names) {
+        if ($InputItem.PSIsContainer) {
+            $stem = [IO.Path]::GetFileNameWithoutExtension($name)
+            $outputName = if ($stem -ceq $lastStem) { $name } else { $stem }
+            $lastStem = $stem
+            @{ input = Join-Path $InputPath $name; output = Join-Path $OutputPath "$outputName.$Format" }
+        } else {
+            @{ input = $InputPath; output = $OutputPath }
+        }
+    }
+    Write-IUKDryRunPlan ncnn $ConfigPath $InputPath $OutputPath @($jobs) @{
+        executable = $Backend; arguments = $cliArgs; installed = $backendExists; missingModelFiles = $missingModels
+    }
+    return
+}
+if (-not $backendExists) { throw "NCNN backend not installed: $Backend. Run Setup.cmd -Engine ncnn." }
+if ($missingModels.Count) { throw "NCNN model files not found: $($missingModels -join ', ')" }
+$outputDir = if ($InputItem.PSIsContainer) { $OutputPath } else { Split-Path -Parent $OutputPath }
+[void][IO.Directory]::CreateDirectory($outputDir)
 $LogDir=Join-Path $Root 'logs'; New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 $LogFile=Join-Path $LogDir ('ncnn-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'.log')
 Write-Host "Engine: NCNN / Real-ESRGAN"; Write-Host "Model : $Model"; Write-Host "Scale : x$Scale"; Write-Host "Input : $InputPath"; Write-Host "Output: $OutputPath"; Write-Host ''
-& $Backend @Args 2>&1 | Tee-Object -FilePath $LogFile
+& $Backend @cliArgs 2>&1 | Tee-Object -FilePath $LogFile
 $Code=$LASTEXITCODE
 if ($Code -ne 0) { throw "NCNN upscale failed with exit code $Code. Log: $LogFile" }
 Write-Host "Done: $OutputPath" -ForegroundColor Green

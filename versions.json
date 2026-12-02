@@ -1,0 +1,39 @@
+{
+  "realesrgan_ncnn": {
+    "strategy": "fixed",
+    "version": "v0.2.5.0",
+    "url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip",
+    "archive": "realesrgan-ncnn-vulkan-20220424-windows.zip",
+    "sha256": "abc02804e17982a3be33675e4d471e91ea374e65b70167abc09e31acb412802d",
+    "repository": "xinntao/Real-ESRGAN",
+    "asset_pattern": "realesrgan-ncnn-vulkan-*-windows.zip"
+  },
+  "anime4kcpp": {
+    "strategy": "fixed",
+    "version": "v3.2.0",
+    "url": "https://github.com/TianZerL/Anime4KCPP/releases/download/v3.2.0/Anime4KCPP-CLI-v3.2.0-x64-MSVC.zip",
+    "archive": "Anime4KCPP-CLI-v3.2.0-x64-MSVC.zip",
+    "sha256": "82897b0f03ddb88ab3d1affb745baf99506cfe3ceffaeaf73796c6dea4077f19",
+    "repository": "TianZerL/Anime4KCPP",
+    "asset_pattern": "Anime4KCPP-CLI-*-x64-MSVC.zip"
+  },
+  "magpie": {
+    "strategy": "fixed",
+    "version": "v0.13.0-preview02",
+    "url": "https://github.com/Blinue/Magpie/releases/download/v0.13.0-preview02/Magpie-v0.13.0-preview02-x64.zip",
+    "archive": "Magpie-v0.13.0-preview02-x64.zip",
+    "sha256": "D320E0AC744A9FA597D08567B5FC77FA53D31E382D73304DF7C01DDE89675BCA",
+    "repository": "Blinue/Magpie",
+    "asset_pattern": "Magpie-*-x64.zip",
+    "include_prerelease": true
+  },
+  "realcugan": {
+    "strategy": "fixed",
+    "version": "20220728",
+    "url": "https://github.com/nihui/realcugan-ncnn-vulkan/releases/download/20220728/realcugan-ncnn-vulkan-20220728-windows.zip",
+    "archive": "realcugan-ncnn-vulkan-20220728-windows.zip",
+    "sha256": "C6E08D46C11704B1E3A1ADA9DDD591CB5005F52F132136C8633BA25DEF400E01",
+    "repository": "nihui/realcugan-ncnn-vulkan",
+    "asset_pattern": "realcugan-ncnn-vulkan-*-windows.zip"
+  }
+}
