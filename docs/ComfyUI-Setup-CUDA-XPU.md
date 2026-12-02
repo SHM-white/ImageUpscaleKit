@@ -42,7 +42,7 @@ ImageUpscaleKit **不会**在程序内部重复打包 PyTorch、CUDA 或 Intel X
 1. 点击 **识别** 选择本机 ComfyUI 根目录。
 2. 工具会**只读**探测 `python_embeded\python.exe`、`.venv\Scripts\python.exe`、`ComfyUI\main.py` 与常见 `.bat` 启动脚本（**绝不**自动覆盖或升级您的 ComfyUI 环境）。
 3. 若目录结构非标准，可在「Python/脚本」框中手动填入您的启动脚本（`.bat`/`.py`）或 Python 可执行文件路径。
-4. 点击 **启动本地**，日志会输出至 `logs/comfyui-*.log`。
+4. 点击 **启动本地**，服务的 stdout/stderr 分别写入 `logs/comfyui-*.stdout.log` 与 `logs/comfyui-*.stderr.log`。CLI 的工作流运行日志使用 `logs/comfyui-run-*.log`。
 
 ---
 

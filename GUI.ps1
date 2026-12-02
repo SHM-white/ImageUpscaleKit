@@ -492,14 +492,14 @@ function Select-IUKFolderDialog([System.Windows.Forms.IWin32Window]$Owner, [stri
 
     $btnOpenMagCfg.Add_Click({
         $cf = & $magConfigFile; $mf = & $modeFile
-        if (Test-Path -LiteralPath $cf) { Start-Process notepad.exe $cf }
-        elseif (Test-Path -LiteralPath $mf) { Start-Process notepad.exe $mf }
+        if (Test-Path -LiteralPath $cf) { Start-Process -FilePath 'notepad.exe' -ArgumentList ('"{0}"' -f $cf) }
+        elseif (Test-Path -LiteralPath $mf) { Start-Process -FilePath 'notepad.exe' -ArgumentList ('"{0}"' -f $mf) }
         else { [System.Windows.Forms.MessageBox]::Show($form, '未找到 Magpie 配置文件。') | Out-Null }
     })
 
     $btnOpenHlslDir.Add_Click({
         $ed = & $effectsDir
-        if (Test-Path -LiteralPath $ed) { Start-Process explorer.exe $ed }
+        if (Test-Path -LiteralPath $ed) { Invoke-Item -LiteralPath $ed }
         else { [System.Windows.Forms.MessageBox]::Show($form, '请先安装 Magpie 后端。') | Out-Null }
     })
 

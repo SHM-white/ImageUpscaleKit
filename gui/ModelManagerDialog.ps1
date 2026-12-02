@@ -1,4 +1,4 @@
-﻿$_iukMmRoot = Split-Path -Parent $PSScriptRoot
+$_iukMmRoot = Split-Path -Parent $PSScriptRoot
 if (-not (Get-Command 'Get-IUKModelStatus' -ErrorAction SilentlyContinue)) {
     . (Join-Path $_iukMmRoot 'ModelManager.ps1')
 }
@@ -11,7 +11,7 @@ if ((Test-Path -LiteralPath $_iukMmQueueHelper -PathType Leaf) -and -not ('Image
     try {
         . $_iukMmQueueHelper
         Initialize-IUKAsyncRunnerTypes
-    } catch {}
+    } catch { Write-Warning "Model downloader will use its fallback runner: $_" }
 }
 
 function Show-IUKModelManagerDialog {
@@ -151,7 +151,7 @@ function Show-IUKModelManagerDialog {
     $txtLog.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
     $txtLog.WordWrap = $true
     $txtLog.BackColor = [System.Drawing.Color]::White
-    $txtLog.Text = '就绪：支持后台流式下载、自动 SHA-256 校验，以及一键打开非商用权重官方页面。'
+    $txtLog.Text = '就绪。可在后台下载，登记了固定 SHA-256 的权重会在安装前校验。'
 
     $bottomPanel.Controls.AddRange(@($lblDetail, $btnRow, $pbDownload, $txtLog))
 
@@ -186,7 +186,13 @@ function Show-IUKModelManagerDialog {
         CancelRequested = $false
     }
 
-    $rawEntries = @(Get-IUKModelRegistry -Root $Root)
+    try {
+        $rawEntries = @(Get-IUKModelRegistry -Root $Root)
+    } catch {
+        $pollTimer.Dispose()
+        $form.Dispose()
+        throw
+    }
     foreach ($re in $rawEntries) {
         $ctx.RegRawMap[[string]$re.id] = $re
     }
@@ -198,7 +204,8 @@ function Show-IUKModelManagerDialog {
             $pct = [Math]::Clamp([int]$Matches[1], 0, 100)
             $c.PbDownload.Value = $pct
         }
-        $c.TxtLog.AppendText($Line + "`r`n")
+        $level = if ($Line -match '^\[ERR\]') { 'ERROR' } else { 'INFO' }
+        $c.TxtLog.AppendText(('[{0:o}] [{1}] [model-manager] {2}{3}' -f [DateTimeOffset]::UtcNow, $level, $Line, [Environment]::NewLine))
     }
     $ctx.AppendLog = $appendLog
 
@@ -212,7 +219,9 @@ function Show-IUKModelManagerDialog {
         $m = $c.ListView.SelectedItems[0].Tag
         $raw = $c.RegRawMap[$m.Id]
         $targetStr = if ($m.ResolvedPath) { $m.ResolvedPath } else { '未指定 ComfyUI 目录（请在上方选择安装目录）' }
-        $shaShort = if ($m.Sha256) { $m.Sha256.Substring(0, [Math]::Min(16, $m.Sha256.Length)) + '...' } else { '无固定哈希 / 由官方安装脚本验证' }
+        $shaShort = if ([string]$m.Id -in 'realcugan-ncnn-vulkan-pack','realesrgan-x4plus-anime') { '安装包按 versions.json 校验' }
+                    elseif ($m.Sha256) { $m.Sha256.Substring(0, [Math]::Min(16, $m.Sha256.Length)) + '...' }
+                    else { '无固定 SHA-256' }
         $c.LblDetail.Text = ("[{0}] 状态: {1} | 校验: {2}`r`n目标位置: {3} | 说明: {4}" -f $m.Name, $m.StatusLabel, $shaShort, $targetStr, $m.Notes)
 
         $isManual = ($raw -and [bool]$raw.manual_download_required)
@@ -231,7 +240,13 @@ function Show-IUKModelManagerDialog {
     $refreshStatuses = {
         param($c)
         $selId = if ($c.ListView.SelectedIndices.Count -gt 0) { $c.ListView.SelectedItems[0].Tag.Id } else { $null }
-        $statuses = @(Get-IUKModelStatus -Root $c.Root -ComfyInstallDir $c.TxtComfyDir.Text.Trim())
+        try {
+            $statuses = @(Get-IUKModelStatus -Root $c.Root -ComfyInstallDir $c.TxtComfyDir.Text.Trim())
+        } catch {
+            & $c.AppendLog $c "[ERR] 状态读取失败。$($_.Exception.Message)"
+            & $c.UpdateSelectionDetail $c
+            return
+        }
         $c.Statuses = $statuses
 
         $c.ListView.BeginUpdate()
@@ -310,22 +325,23 @@ function Show-IUKModelManagerDialog {
     $btnOpenFolder.Add_Click({
         param($sender, $e)
         $c = $sender.Tag
+        $dir = $c.TxtComfyDir.Text.Trim()
+        $m = $null
         if ($c.ListView.SelectedIndices.Count -gt 0) {
             $m = $c.ListView.SelectedItems[0].Tag
             if ($m.ResolvedPath) {
                 $dir = Split-Path -Parent $m.ResolvedPath
-                if (-not (Test-Path -LiteralPath $dir -PathType Container)) {
-                    New-Item -ItemType Directory -Force -Path $dir | Out-Null
-                }
-                Start-Process explorer.exe $dir
-                return
             }
         }
-        $comfyRoot = $c.TxtComfyDir.Text.Trim()
-        if ($comfyRoot -and (Test-Path -LiteralPath $comfyRoot -PathType Container)) {
-            Start-Process explorer.exe $comfyRoot
-        } else {
-            [System.Windows.Forms.MessageBox]::Show($c.Form, '请先指定 ComfyUI 安装目录，或在列表中选择本地模型。', '权重管理') | Out-Null
+        try {
+            if (-not $dir) { throw '请先指定 ComfyUI 安装目录，或在列表中选择本地模型。' }
+            if ($m.ResolvedPath) { [void][IO.Directory]::CreateDirectory($dir) }
+            $psi = [Diagnostics.ProcessStartInfo]::new($dir)
+            $psi.UseShellExecute = $true
+            $opened = [Diagnostics.Process]::Start($psi)
+            if ($opened) { $opened.Dispose() }
+        } catch {
+            [void][System.Windows.Forms.MessageBox]::Show($c.Form, $_.Exception.Message, '无法打开目录')
         }
     })
 
@@ -334,9 +350,10 @@ function Show-IUKModelManagerDialog {
         $c = $sender.Tag
         if ($c.ListView.SelectedIndices.Count -eq 0) { return }
         $m = $c.ListView.SelectedItems[0].Tag
-        if ($m.DownloadUrl) {
-            Start-Process $m.DownloadUrl
-        }
+        $uri = $null
+        if (-not [Uri]::TryCreate($m.DownloadUrl, [UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -notin 'http','https') { return }
+        try { Start-Process -FilePath $uri.AbsoluteUri -ErrorAction Stop }
+        catch { & $c.AppendLog $c "[ERR] 打开下载页失败。$($_.Exception.Message)" }
     })
 
     $btnDownload.Add_Click({
@@ -360,32 +377,68 @@ function Show-IUKModelManagerDialog {
         $c.TxtLog.Clear()
         & $c.AppendLog $c "开始下载并安装: $($m.Name)"
 
-        $mmEsc = (Join-Path $c.Root 'ModelManager.ps1') -replace "'", "''"
-        $idEsc = $m.Id -replace "'", "''"
-        $rootEsc = $c.Root -replace "'", "''"
-        $comfyEsc = $comfyDir -replace "'", "''"
-        $forceFlag = if ($m.Installed) { ' -Force' } else { '' }
-        $cmdText = "`$utf8=[System.Text.UTF8Encoding]::new(`$false); try { [Console]::OutputEncoding=`$utf8; `$OutputEncoding=`$utf8 } catch {}; `$ErrorActionPreference='Stop'; . '$mmEsc'; Install-IUKModel -ModelId '$idEsc' -Root '$rootEsc' -ComfyInstallDir '$comfyEsc'$forceFlag"
-
-        if ('ImageUpscaleKit.Execution.IukAsyncProcessRunner' -as [type]) {
-            $c.ActiveRunner = [ImageUpscaleKit.Execution.IukAsyncProcessRunner]::new('pwsh.exe', @('-NoProfile', '-Command', $cmdText), $c.Root)
-        } else {
-            $tempLog = Join-Path $c.Root ('temp\mm-dl-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.log')
-            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $tempLog) | Out-Null
-            $c.FallbackLog = $tempLog
-            $c.FallbackReadIdx = 0
-            $wrappedCmd = "& { $cmdText } *>&1 | Out-File -FilePath '$($tempLog -replace "'", "''")' -Encoding utf8; exit `$LASTEXITCODE"
-            $psi = [System.Diagnostics.ProcessStartInfo]::new()
-            $psi.FileName = 'pwsh.exe'
-            $psi.WorkingDirectory = $c.Root
-            $psi.UseShellExecute = $false
-            $psi.CreateNoWindow = $true
-            [void]$psi.ArgumentList.Add('-NoProfile')
-            [void]$psi.ArgumentList.Add('-Command')
-            [void]$psi.ArgumentList.Add($wrappedCmd)
-            $c.FallbackProc = [System.Diagnostics.Process]::Start($psi)
+        try {
+            $request = @{
+                ScriptPath = Join-Path $c.Root 'ModelManager.ps1'
+                Root = $c.Root
+                ModelId = $m.Id
+                ComfyInstallDir = $comfyDir
+                Force = [bool]$m.Installed
+            } | ConvertTo-Json -Compress
+            $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($request))
+            $installText = @'
+$script:installExit = 1
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
+if ($PSStyle) { $PSStyle.OutputRendering = 'PlainText' }
+try {
+    $json = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__IUK_PAYLOAD__'))
+    $parameters = ConvertFrom-Json -InputObject $json -AsHashtable
+    $modulePath = $parameters.ScriptPath
+    [void]$parameters.Remove('ScriptPath')
+    . $modulePath
+    Install-IUKModel @parameters | Out-Null
+    $script:installExit = 0
+} catch {
+    Write-Error -ErrorRecord $_ -ErrorAction Continue
+}
+'@
+            $installText = $installText.Replace('__IUK_PAYLOAD__', $payload)
+            $pwsh = Join-Path $PSHOME 'pwsh.exe'
+            $arguments = @('-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand')
+            $exitLine = 'exit $script:installExit'
+            if ('ImageUpscaleKit.Execution.IukAsyncProcessRunner' -as [type]) {
+                $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($installText + [Environment]::NewLine + $exitLine))
+                $c.ActiveRunner = [ImageUpscaleKit.Execution.IukAsyncProcessRunner]::new($pwsh, ($arguments + $encoded), $c.Root)
+            } else {
+                $tempLog = Join-Path $c.Root ('temp\mm-dl-' + [guid]::NewGuid().ToString('N') + '.log')
+                [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($tempLog))
+                $c.FallbackLog = $tempLog
+                $c.FallbackReadIdx = 0
+                $logPayload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($tempLog))
+                $decodeLogPath = '$logPath = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(''{0}''))' -f $logPayload
+                $body = @($decodeLogPath, '& {', $installText, '} *>&1 | Out-File -LiteralPath $logPath -Encoding utf8NoBOM -ErrorAction Stop', $exitLine) -join [Environment]::NewLine
+                $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($body))
+                $psi = [Diagnostics.ProcessStartInfo]::new($pwsh)
+                $psi.WorkingDirectory = $c.Root
+                $psi.UseShellExecute = $false
+                $psi.CreateNoWindow = $true
+                foreach ($argument in ($arguments + $encoded)) { $psi.ArgumentList.Add($argument) }
+                $c.FallbackProc = [Diagnostics.Process]::Start($psi)
+            }
+            $c.PollTimer.Start()
+        } catch {
+            if ($c.FallbackLog) {
+                Remove-Item -LiteralPath $c.FallbackLog -Force -ErrorAction SilentlyContinue
+                $c.FallbackLog = ''
+            }
+            $c.IsDownloading = $false
+            $c.BtnCancelDl.Enabled = $false
+            $c.BtnRefresh.Enabled = $true
+            & $c.AppendLog $c "[ERR] 无法启动下载进程。$($_.Exception.Message)"
+            & $c.UpdateSelectionDetail $c
         }
-        $c.PollTimer.Start()
     })
 
     $btnCancelDl.Add_Click({
@@ -393,10 +446,12 @@ function Show-IUKModelManagerDialog {
         $c = $sender.Tag
         $c.CancelRequested = $true
         if ($c.ActiveRunner) {
-            try { $c.ActiveRunner.KillTree() } catch {}
+            try { $c.ActiveRunner.KillTree() }
+            catch { & $c.AppendLog $c "[ERR] 无法停止下载进程。$($_.Exception.Message)" }
         }
         if ($c.FallbackProc -and -not $c.FallbackProc.HasExited) {
-            try { $c.FallbackProc.Kill($true) } catch {}
+            try { $c.FallbackProc.Kill($true) }
+            catch { & $c.AppendLog $c "[ERR] 无法停止下载进程。$($_.Exception.Message)" }
         }
     })
 
@@ -418,20 +473,21 @@ function Show-IUKModelManagerDialog {
                 $done = $true
             }
         } elseif ($c.FallbackProc) {
+            $done = $c.FallbackProc.HasExited
             if (Test-Path -LiteralPath $c.FallbackLog -PathType Leaf) {
                 $lines = @(Get-Content -LiteralPath $c.FallbackLog -Encoding utf8 -ErrorAction SilentlyContinue)
-                while ($c.FallbackReadIdx -lt $lines.Count) {
+                $readUntil = if ($done) { $lines.Count } else { [Math]::Max(0, $lines.Count - 1) }
+                while ($c.FallbackReadIdx -lt $readUntil) {
                     & $c.AppendLog $c $lines[$c.FallbackReadIdx]
                     $c.FallbackReadIdx++
                 }
             }
-            if ($c.FallbackProc.HasExited) {
+            if ($done) {
                 $exitCode = $c.FallbackProc.ExitCode
                 $c.FallbackProc.Dispose()
                 $c.FallbackProc = $null
                 Remove-Item -LiteralPath $c.FallbackLog -Force -ErrorAction SilentlyContinue
                 $c.FallbackLog = ''
-                $done = $true
             }
         } else {
             $c.PollTimer.Stop()
@@ -444,13 +500,13 @@ function Show-IUKModelManagerDialog {
         $c.IsDownloading = $false
         $c.BtnCancelDl.Enabled = $false
         $c.BtnRefresh.Enabled = $true
-        if ($wasKilled -or $c.CancelRequested) {
-            & $c.AppendLog $c '已取消下载。'
-        } elseif ($exitCode -eq 0) {
+        if ($exitCode -eq 0) {
             $c.PbDownload.Value = 100
-            & $c.AppendLog $c '下载与校验成功！若安装了 ComfyUI 权重，请重启 ComfyUI 或在右侧面板重新点击「测试连接」刷新模型列表。'
+            & $c.AppendLog $c '安装完成。若安装了 ComfyUI 权重，请重启 ComfyUI 或点击「测试连接」刷新模型列表。'
+        } elseif ($wasKilled -or $c.CancelRequested) {
+            & $c.AppendLog $c "下载结束，已请求取消 (退出码: $exitCode)。"
         } else {
-            & $c.AppendLog $c "安装失败 (退出码: $exitCode)，请检查网络、代理或 ComfyUI 目录权限。"
+            & $c.AppendLog $c "[ERR] 安装失败 (退出码: $exitCode)。"
         }
         & $c.RefreshStatuses $c
     })
@@ -465,12 +521,20 @@ function Show-IUKModelManagerDialog {
         $c = $sender.Tag
         $c.PollTimer.Stop()
         if ($c.ActiveRunner) {
-            try { $c.ActiveRunner.KillTree(); $c.ActiveRunner.Dispose() } catch {}
-            $c.ActiveRunner = $null
+            try { $c.ActiveRunner.Dispose() }
+            finally { $c.ActiveRunner = $null }
         }
         if ($c.FallbackProc) {
-            try { if (-not $c.FallbackProc.HasExited) { $c.FallbackProc.Kill($true) }; $c.FallbackProc.Dispose() } catch {}
-            $c.FallbackProc = $null
+            try {
+                if (-not $c.FallbackProc.HasExited) {
+                    $c.FallbackProc.Kill($true)
+                    if (-not $c.FallbackProc.WaitForExit(3000)) { Write-Warning 'Model download process did not exit.' }
+                }
+            } catch { Write-Warning "Could not stop model download: $_" }
+            finally {
+                $c.FallbackProc.Dispose()
+                $c.FallbackProc = $null
+            }
         }
         if ($c.FallbackLog) {
             Remove-Item -LiteralPath $c.FallbackLog -Force -ErrorAction SilentlyContinue
@@ -493,6 +557,7 @@ function Show-IUKModelManagerDialog {
             [void]$form.ShowDialog()
         }
     } finally {
+        $pollTimer.Dispose()
         $form.Dispose()
     }
 }

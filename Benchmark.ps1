@@ -1,8 +1,10 @@
-﻿param(
+param(
     [string]$TestSetDir = (Join-Path $PSScriptRoot 'tests\benchmark\dataset'),
-    [string]$OutputDir = (Join-Path $PSScriptRoot ('temp\benchmark-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))),
+    [string]$OutputDir = (Join-Path $PSScriptRoot ('temp\benchmark-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8))),
     [ValidateSet(2, 4)] [int]$Scale = 2,
-    [string[]]$Backends = @('anime4kcpp', 'ncnn', 'realcugan', 'magpie', 'comfyui_swinir', 'comfyui_hat', 'comfyui_usdu', 'comfyui_supir'),
+    [ValidateSet('anime4kcpp', 'ncnn', 'realcugan', 'magpie', 'comfyui_swinir', 'comfyui_hat', 'comfyui_apisr', 'comfyui_usdu', 'comfyui_supir')]
+    [ValidateNotNullOrEmpty()]
+    [string[]]$Backends = @('anime4kcpp', 'ncnn', 'realcugan', 'magpie', 'comfyui_swinir', 'comfyui_hat', 'comfyui_apisr', 'comfyui_usdu', 'comfyui_supir'),
     [ValidateSet('auto', 'cpu', 'opencl', 'cuda')] [string]$AcProcessor = 'auto',
     [switch]$IncludeMagpie,
     [string]$ComfyEndpoint = 'http://127.0.0.1:8188',
@@ -11,6 +13,10 @@
 
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
+. (Join-Path $root 'ConfigHelpers.ps1')
+$TestSetDir = Resolve-IUKFilePath $TestSetDir
+$OutputDir = Resolve-IUKFilePath $OutputDir
+$Backends = @($Backends | Select-Object -Unique)
 
 function Initialize-IUKMetricsTypes {
     if ('ImageUpscaleKit.Metrics.ImageMetricsCalculator' -as [type]) {
@@ -44,55 +50,12 @@ Initialize-IUKMetricsTypes
 Add-Type -AssemblyName System.Drawing
 
 function Get-IUKImageSize([string]$Path) {
-    $bytes = [IO.File]::ReadAllBytes($Path)
-    $ms = [IO.MemoryStream]::new($bytes, $false)
-    $img = [System.Drawing.Image]::FromStream($ms, $false, $true)
+    $stream = [IO.File]::OpenRead($Path)
     try {
-        return "$($img.Width)x$($img.Height)"
-    } finally { $img.Dispose(); $ms.Dispose() }
-}
-
-function Invoke-IUKStandaloneRealCugan([string]$ExePath, [string]$InputFile, [string]$OutputFile, [int]$ScaleRatio, [string]$WorkDir, [string]$LogDir) {
-    $rcRoot = Split-Path -Parent $ExePath
-    $modelPack = 'models-se'
-    if (-not (Test-Path -LiteralPath (Join-Path $rcRoot $modelPack) -PathType Container)) {
-        throw "Real-CUGAN model folder missing: $rcRoot\$modelPack"
-    }
-    $stageInName = 'rc_in_' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.png'
-    $stageOutName = 'rc_out_' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.png'
-    $stageIn = Join-Path $WorkDir $stageInName
-    $stageOut = Join-Path $WorkDir $stageOutName
-    Copy-Item -LiteralPath $InputFile -Destination $stageIn -Force
-
-    $logFile = Join-Path $LogDir ('bench-realcugan-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + '.log')
-    try {
-        $psi = [Diagnostics.ProcessStartInfo]::new()
-        $psi.FileName = $ExePath
-        $psi.WorkingDirectory = $rcRoot
-        $psi.UseShellExecute = $false
-        $psi.CreateNoWindow = $true
-        $psi.RedirectStandardOutput = $true
-        $psi.RedirectStandardError = $true
-        foreach ($a in @('-i', $stageIn, '-o', $stageOut, '-m', $modelPack, '-s', [string]$ScaleRatio, '-n', '-1', '-f', 'png')) {
-            [void]$psi.ArgumentList.Add($a)
-        }
-        $p = [Diagnostics.Process]::Start($psi)
-        $out = $p.StandardOutput.ReadToEndAsync()
-        $err = $p.StandardError.ReadToEndAsync()
-        $p.WaitForExit()
-        $txt = ($out.GetAwaiter().GetResult() + "`n" + $err.GetAwaiter().GetResult()).Trim()
-        if ($txt) { $txt | Set-Content -LiteralPath $logFile -Encoding utf8 }
-        if ($p.ExitCode -ne 0) { throw "Real-CUGAN failed (exit $($p.ExitCode)): $txt" }
-        if (-not (Test-Path -LiteralPath $stageOut) -or (Get-Item -LiteralPath $stageOut).Length -eq 0) {
-            throw 'Real-CUGAN produced no output.'
-        }
-        $parent = Split-Path -Parent $OutputFile
-        if ($parent) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
-        [IO.File]::Move($stageOut, $OutputFile, $true)
-        return $logFile
-    } finally {
-        Remove-Item -LiteralPath $stageIn, $stageOut -Force -ErrorAction SilentlyContinue
-    }
+        $img = [System.Drawing.Image]::FromStream($stream, $false, $true)
+        try { return "$($img.Width)x$($img.Height)" }
+        finally { $img.Dispose() }
+    } finally { $stream.Dispose() }
 }
 
 # Ensure test dataset exists
@@ -102,11 +65,8 @@ if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
 }
 $dataset = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $items = @($dataset.items)
-if ($items.Count -eq 0) { throw "Benchmark dataset has no items: $manifestPath" }
+if (-not $dataset.items) { throw "Benchmark dataset has no items: $manifestPath" }
 
-New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
-$logDir = Join-Path $root 'logs'
-New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 $cfg = Get-Content -LiteralPath (Join-Path $root 'config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 
 # Hardware probe
@@ -138,22 +98,38 @@ if ($EnableLpips) {
 $records = [System.Collections.Generic.List[object]]::new()
 $backendSummaries = [System.Collections.Generic.List[object]]::new()
 $comparisonMap = [ordered]@{}
+$sourcePaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+$sampleOutputs = @{}
+$outputNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+$lrKey = 'lr_x{0}_path' -f $Scale
 foreach ($it in $items) {
-    $lrPath = if ($Scale -eq 4) { [string]$it.lr_x4_path } else { [string]$it.lr_x2_path }
+    if ($it.file -isnot [string] -or -not $it.file -or $it.file.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0 -or $it.file -in '.','..' -or
+        $sampleOutputs.ContainsKey($it.file)) { throw "Invalid or duplicate benchmark sample name in '${manifestPath}': $($it.file)" }
+    $name = if ([IO.Path]::GetExtension($it.file) -ieq '.png') { $it.file } else { "$($it.file).png" }
+    if (-not $outputNames.Add($name)) { throw "Multiple benchmark samples would use the output name '$name'." }
+    $sampleOutputs[$it.file] = $name
+    foreach ($key in 'hr_path', $lrKey) {
+        if (-not $it.$key) { throw "Missing $key for '$($it.file)' in $manifestPath" }
+        $it.$key = Resolve-IUKFilePath ([string]$it.$key) $TestSetDir
+        [void]$sourcePaths.Add($it.$key)
+    }
     $comparisonMap[$it.file] = [ordered]@{
         name = "$($it.category) ($($it.file))"
         category = [string]$it.category
         focus = [string]$it.focus
         hr_path = [string]$it.hr_path
-        lr_path = $lrPath
+        lr_path = $it.$lrKey
         results = [System.Collections.Generic.List[object]]::new()
     }
 }
 
 $workStage = Join-Path $root ('temp\bench-stage-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $workStage | Out-Null
+$workCreated = $false
 
 try {
+    Initialize-IUKJobDirectory $workStage
+    $workCreated = $true
+    [void][IO.Directory]::CreateDirectory($OutputDir)
     foreach ($backend in $Backends) {
         $available = $true
         $skipReason = ''
@@ -162,10 +138,11 @@ try {
         $deviceLabel = $gpuSummary
         $vramPeak = 'N/A'
         $comfyPresetId = ''
+        $comfyParams = @{}
 
         switch ($backend) {
             'anime4kcpp' {
-                $acExe = Join-Path $root ([string]$cfg.anime4kcpp.backend_path)
+                $acExe = Resolve-IUKFilePath ([string]($cfg.anime4kcpp.backend_path ?? 'bin\anime4kcpp\ac_cli.exe')) $root
                 $modelLabel = [string]$cfg.anime4kcpp.model
                 $deviceLabel = "$AcProcessor / Device $([int]$cfg.anime4kcpp.device) ($gpuSummary)"
                 if ($Scale -ne 2) {
@@ -175,14 +152,16 @@ try {
                 }
             }
             'ncnn' {
-                $nExe = Join-Path $root ([string]$cfg.ncnn.backend_path)
+                $nExe = Resolve-IUKFilePath ([string]$cfg.ncnn.backend_path) $root
                 $modelLabel = [string]$cfg.ncnn.model
-                $mDir = Join-Path $root ([string]$cfg.ncnn.model_dir)
+                if ($Scale -eq 2 -and $modelLabel -in 'realesrgan-x4plus-anime','realesrgan-x4plus','realesrnet-x4plus') { $modelLabel = 'realesr-animevideov3' }
+                $modelStem = if ($modelLabel -eq 'realesr-animevideov3') { "$modelLabel-x$Scale" } else { $modelLabel }
+                $mDir = Resolve-IUKFilePath ([string]$cfg.ncnn.model_dir) $root
                 $deviceLabel = "Vulkan ($gpuSummary)"
                 if (-not (Test-Path -LiteralPath $nExe -PathType Leaf)) {
                     $available = $false; $skipReason = "Real-ESRGAN NCNN 未安装 ($nExe)。"
-                } elseif (-not (Test-Path -LiteralPath (Join-Path $mDir "$modelLabel.param")) -or -not (Test-Path -LiteralPath (Join-Path $mDir "$modelLabel.bin"))) {
-                    $available = $false; $skipReason = "NCNN 模型缺失: $modelLabel"
+                } elseif (-not (Test-Path -LiteralPath (Join-Path $mDir "$modelStem.param") -PathType Leaf) -or -not (Test-Path -LiteralPath (Join-Path $mDir "$modelStem.bin") -PathType Leaf)) {
+                    $available = $false; $skipReason = "NCNN 模型缺失: $modelStem"
                 }
             }
             'realcugan' {
@@ -191,10 +170,12 @@ try {
                 $deviceLabel = "Vulkan ($gpuSummary)"
                 if (-not (Test-Path -LiteralPath $rcExe -PathType Leaf)) {
                     $available = $false; $skipReason = "Real-CUGAN 未安装 ($rcExe)。"
+                } elseif (-not (Test-Path -LiteralPath (Join-Path $root 'bin\realcugan\models-se') -PathType Container)) {
+                    $available = $false; $skipReason = 'Real-CUGAN 缺少 models-se 模型目录。'
                 }
             }
             'magpie' {
-                $mExe = Join-Path $root ([string]$cfg.magpie.exe_path)
+                $mExe = Resolve-IUKFilePath ([string]$cfg.magpie.exe_path) $root
                 $modelLabel = "Magpie $($cfg.magpie.family)/$($cfg.magpie.mode)"
                 if (-not $IncludeMagpie) {
                     $available = $false; $skipReason = '未传入 -IncludeMagpie（无人值守模式默认跳过需桌面捕获的 Magpie）。'
@@ -206,34 +187,40 @@ try {
                 $comfyPresetId = switch ($backend) {
                     'comfyui_swinir' { if ($Scale -eq 4) { 'swinir_real_x4' } else { 'swinir_classical_x2' } }
                     'comfyui_hat' { 'hat_sr_x4' }
+                    'comfyui_apisr' { "apisr_${Scale}x" }
                     'comfyui_usdu' { 'usdu_fidelity' }
                     'comfyui_supir' { 'supir_lowvram_12gb' }
                 }
                 $modelLabel = $comfyPresetId
                 $workflowVersion = 'API-v1'
-                if (-not $hasComfyModule) {
+                if ($backend -eq 'comfyui_usdu') { $comfyParams.upscale_by = $Scale }
+                if ($backend -eq 'comfyui_supir') { $comfyParams.scale_by = $Scale }
+                if ($backend -eq 'comfyui_hat' -and $Scale -ne 4) {
+                    $available = $false; $skipReason = '内置 HAT 预设为 4x，请用 -Scale 4。'
+                } elseif (-not $hasComfyModule) {
                     $available = $false; $skipReason = 'ComfyUI 适配模块 (ComfyUI.ps1) 未安装于当前分支。'
                 } elseif (-not $comfyConn -or -not $comfyConn.Connected) {
-                    $available = $false; $skipReason = "ComfyUI 服务未运行 ($ComfyEndpoint)。"
+                    $available = $false; $skipReason = "无法连接 ComfyUI ($ComfyEndpoint): $($comfyConn.Error)"
                 } else {
                     $deviceLabel = "$($comfyConn.BackendFamily) / $($comfyConn.PrimaryDeviceName)"
                     $presets = @(Get-IUKComfyPresets -Root $root)
                     $pMatch = @($presets | Where-Object { $_.Id -eq $comfyPresetId }) | Select-Object -First 1
                     if (-not $pMatch) {
                         $available = $false; $skipReason = "未找到工作流预设: $comfyPresetId"
-                    } else {
-                        $wfObj = Get-Content -LiteralPath $pMatch.WorkflowPath -Raw | ConvertFrom-Json
-                        $mapObj = Get-Content -LiteralPath $pMatch.WorkflowMapPath -Raw | ConvertFrom-Json
+                    } else { try {
+                        $wfObj = Get-Content -LiteralPath $pMatch.WorkflowPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                        $mapObj = Get-Content -LiteralPath $pMatch.WorkflowMapPath -Raw -Encoding UTF8 | ConvertFrom-Json
                         $defParams = @{}
                         if ($pMatch.Defaults) {
                             foreach ($dp in $pMatch.Defaults.PSObject.Properties) { $defParams[$dp.Name] = $dp.Value }
                         }
+                        foreach ($key in $comfyParams.Keys) { $defParams[$key] = $comfyParams[$key] }
                         $pre = Apply-IUKComfyWorkflowMapping -WorkflowObj $wfObj -MappingObj $mapObj -ParamValues $defParams -UploadedImageName 'probe.png'
                         $pf = Test-IUKComfyWorkflowPreflight -WorkflowObj $pre.Workflow -ObjectInfo $comfyConn.ObjectInfo -SystemInfo $comfyConn
                         if (-not $pf.Valid) {
                             $available = $false; $skipReason = ($pf.Errors -join '; ')
                         }
-                    }
+                    } catch { $available = $false; $skipReason = "工作流 $comfyPresetId 无法预检: $_" } }
                 }
             }
         }
@@ -248,59 +235,60 @@ try {
             [void]$records.Add([pscustomobject]@{
                 Backend = $backend; Model = $modelLabel; WorkflowVersion = $workflowVersion; Device = $deviceLabel
                 Category = 'ALL'; ImageFile = ''; InputResolution = ''; OutputResolution = ''
-                ColdStartMs = ''; ElapsedMs = ''; VramPeakMb = 'N/A'; AlignmentPolicy = ''; ExactSizeMatch = ''
+                ColdStartMs = 'N/A'; ColdStartError = ''; ColdStartLog = ''; ElapsedMs = ''; VramPeakMb = 'N/A'; AlignmentPolicy = ''; ExactSizeMatch = ''
                 PsnrY = ''; PsnrRgb = ''; SsimY = ''; Lpips = 'N/A'; Status = 'Skipped'; Error = $skipReason; LogFile = ''
             })
             continue
         }
 
         $backendOutDir = Join-Path $OutputDir $backend
-        New-Item -ItemType Directory -Force -Path $backendOutDir | Out-Null
         $entryScript = Join-Path $root 'Upscale.ps1'
-        $hasRealCuganScript = Test-Path -LiteralPath (Join-Path $root 'RealCUGAN.ps1') -PathType Leaf
 
         $runSingleItem = {
-            param($ItemObj, [string]$OutFilePath)
-            $lrPath = if ($Scale -eq 4) { [string]$ItemObj.lr_x4_path } else { [string]$ItemObj.lr_x2_path }
-            $usedLog = ''
-            if ($backend -eq 'anime4kcpp') {
-                & $entryScript -Engine anime4kcpp -InputPath $lrPath -OutputPath $OutFilePath -Scale 2 -AcProcessor $AcProcessor -ExistingOutput overwrite | Out-Null
-                $latest = Get-ChildItem -LiteralPath $logDir -Filter 'acnet-*.log' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-                if ($latest) { $usedLog = $latest.FullName }
-            } elseif ($backend -eq 'ncnn') {
-                & $entryScript -Engine ncnn -InputPath $lrPath -OutputPath $OutFilePath -Scale ([string]$Scale) | Out-Null
-                $latest = Get-ChildItem -LiteralPath $logDir -Filter 'ncnn-*.log' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-                if ($latest) { $usedLog = $latest.FullName }
-            } elseif ($backend -eq 'realcugan') {
-                if ($hasRealCuganScript) {
-                    & (Join-Path $root 'RealCUGAN.ps1') -InputPath $lrPath -OutputPath $OutFilePath -Model 'models-se' -Scale ([string]$Scale) -NoiseLevel -1 | Out-Null
-                    $latest = Get-ChildItem -LiteralPath $logDir -Filter 'realcugan-*.log' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-                    if ($latest) { $usedLog = $latest.FullName }
-                } else {
-                    $usedLog = Invoke-IUKStandaloneRealCugan -ExePath (Join-Path $root 'bin\realcugan\realcugan-ncnn-vulkan.exe') -InputFile $lrPath -OutputFile $OutFilePath -ScaleRatio $Scale -WorkDir $workStage -LogDir $logDir
+            param($ItemObj, [string]$OutFilePath, [string]$AttemptLog)
+            $parameters = @{ InputPath = [string]$ItemObj.$lrKey; OutputPath = $OutFilePath; LogPath = $AttemptLog; Engine = $backend }
+            switch ($backend) {
+                'anime4kcpp' {
+                    $parameters.Scale = '2'
+                    $parameters.AcProcessor = $AcProcessor
+                    $parameters.ExistingOutput = 'error'
                 }
-            } elseif ($backend -eq 'magpie') {
-                & $entryScript -Engine magpie -InputPath $lrPath -OutputPath $OutFilePath | Out-Null
-            } else {
-                $r = Invoke-IUKComfyUIWorkflow -InputPath $lrPath -OutputPath $OutFilePath -ApiUrl $ComfyEndpoint -PresetName $comfyPresetId -Root $root
-                if ($r -and $r[0]) { $usedLog = [string]$r[0].LogFile }
+                'ncnn' {
+                    $parameters.Model = $modelLabel
+                    $parameters.Scale = [string]$Scale
+                    $parameters.Format = 'png'
+                }
+                'realcugan' {
+                    $parameters.Model = 'models-se'
+                    $parameters.Scale = [string]$Scale
+                    $parameters.NoiseLevel = -1
+                }
+                'magpie' { $parameters.Scale = [string]$Scale }
+                default {
+                    $parameters.Engine = 'comfyui'
+                    $parameters.ComfyEndpoint = $ComfyEndpoint
+                    $parameters.ComfyPreset = $comfyPresetId
+                    $parameters.ComfyParams = $comfyParams
+                }
             }
-            return $usedLog
+            & $entryScript @parameters | Out-Null
+            Assert-IUKEncodedImage $OutFilePath
         }
 
-        # Explicit Cold-Start run on item 0
-        $coldOut = Join-Path $workStage "${backend}_cold.png"
-        $coldMs = 0.0
+        $coldOut = Join-Path $workStage "$($backend)_cold.png"
+        $coldLog = New-IUKRunLog $OutputDir "bench-$backend-cold"
+        $coldMs = 'N/A'
+        $coldError = ''
         $coldSw = [Diagnostics.Stopwatch]::StartNew()
         try {
-            $null = & $runSingleItem $items[0] $coldOut
-            $coldSw.Stop()
+            & $runSingleItem $items[0] $coldOut $coldLog
             $coldMs = [math]::Round($coldSw.Elapsed.TotalMilliseconds, 1)
         } catch {
-            $coldSw.Stop()
-            $coldMs = [math]::Round($coldSw.Elapsed.TotalMilliseconds, 1)
+            $coldError = $_.Exception.Message
+            Write-IUKFailureLog $coldLog 'benchmark' $coldError
+            Write-Warning "Cold-start attempt failed for $backend. Log: $coldLog"
         } finally {
-            Remove-Item -LiteralPath $coldOut -Force -ErrorAction SilentlyContinue
+            $coldSw.Stop()
         }
 
         $warmTimes = [System.Collections.Generic.List[double]]::new()
@@ -309,16 +297,22 @@ try {
         $ssimYs = [System.Collections.Generic.List[double]]::new()
 
         foreach ($it in $items) {
-            $lrPath = if ($Scale -eq 4) { [string]$it.lr_x4_path } else { [string]$it.lr_x2_path }
-            $inRes = Get-IUKImageSize $lrPath
-            $destOut = Join-Path $backendOutDir $it.file
-            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $lrPath = [string]$it.$lrKey
+            $destOut = Join-Path $backendOutDir $sampleOutputs[$it.file]
+            $attemptOut = Join-Path $workStage ([guid]::NewGuid().ToString('N') + '.png')
+            $itemLog = New-IUKRunLog $OutputDir "bench-$backend"
+            $inRes = ''
+            $sw = [Diagnostics.Stopwatch]::new()
             try {
-                $itemLog = & $runSingleItem $it $destOut
+                if ($sourcePaths.Contains($destOut)) { throw "Benchmark output would replace a dataset image: $destOut" }
+                $inRes = Get-IUKImageSize $lrPath
+                $sw.Start()
+                & $runSingleItem $it $attemptOut $itemLog
                 $sw.Stop()
                 $elapsedMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 1)
-                $outRes = Get-IUKImageSize $destOut
-                $m = [ImageUpscaleKit.Metrics.ImageMetricsCalculator]::CompareFiles([string]$it.hr_path, $destOut)
+                $outRes = Get-IUKImageSize $attemptOut
+                $m = [ImageUpscaleKit.Metrics.ImageMetricsCalculator]::CompareFiles([string]$it.hr_path, $attemptOut)
+                Publish-IUKImageFile $attemptOut $destOut
 
                 $pyVal = if ([double]::IsInfinity($m.PsnrY)) { 99.99 } else { [math]::Round($m.PsnrY, 3) }
                 $prVal = if ([double]::IsInfinity($m.PsnrRgb)) { 99.99 } else { [math]::Round($m.PsnrRgb, 3) }
@@ -333,7 +327,7 @@ try {
                     Backend = $backend; Model = $modelLabel; WorkflowVersion = $workflowVersion; Device = $deviceLabel
                     Category = [string]$it.category; ImageFile = [string]$it.file
                     InputResolution = $inRes; OutputResolution = $outRes
-                    ColdStartMs = $coldMs; ElapsedMs = $elapsedMs; VramPeakMb = $vramPeak
+                    ColdStartMs = $coldMs; ColdStartError = $coldError; ColdStartLog = $coldLog; ElapsedMs = $elapsedMs; VramPeakMb = $vramPeak
                     AlignmentPolicy = $m.AlignmentPolicy; ExactSizeMatch = $m.ExactSizeMatch
                     PsnrY = $pyVal; PsnrRgb = $prVal; SsimY = $ssVal
                     Lpips = $(if ($lpipsAvailable) { 'enabled_pending' } else { 'N/A' })
@@ -352,15 +346,19 @@ try {
             } catch {
                 $sw.Stop()
                 $errMsg = $_.Exception.Message
+                Write-IUKFailureLog $itemLog 'benchmark' $errMsg
                 [void]$records.Add([pscustomobject]@{
                     Backend = $backend; Model = $modelLabel; WorkflowVersion = $workflowVersion; Device = $deviceLabel
                     Category = [string]$it.category; ImageFile = [string]$it.file
                     InputResolution = $inRes; OutputResolution = ''
-                    ColdStartMs = $coldMs; ElapsedMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 1); VramPeakMb = $vramPeak
+                    ColdStartMs = $coldMs; ColdStartError = $coldError; ColdStartLog = $coldLog; ElapsedMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 1); VramPeakMb = $vramPeak
                     AlignmentPolicy = ''; ExactSizeMatch = ''
                     PsnrY = ''; PsnrRgb = ''; SsimY = ''; Lpips = 'N/A'
-                    Status = 'Failed'; Error = $errMsg; LogFile = ''
+                    Status = 'Failed'; Error = $errMsg; LogFile = $itemLog
                 })
+            } finally {
+                try { [IO.File]::Delete($attemptOut) }
+                catch { Write-Warning "Could not remove benchmark staging file '$attemptOut': $_" }
             }
         }
 
@@ -369,6 +367,7 @@ try {
                 Backend = $backend; Model = $modelLabel; Status = "Success ($($warmTimes.Count)/$($items.Count))"
                 SkipReason = ''; Device = $deviceLabel
                 ColdStartMs = $coldMs
+                ColdStartLog = $coldLog; ColdStartError = $coldError
                 WarmAvgMs = [math]::Round(($warmTimes | Measure-Object -Average).Average, 1)
                 AvgPsnrY = [math]::Round(($psnrYs | Measure-Object -Average).Average, 3)
                 AvgPsnrRgb = [math]::Round(($psnrRgbs | Measure-Object -Average).Average, 3)
@@ -377,18 +376,18 @@ try {
         } else {
             [void]$backendSummaries.Add([pscustomobject]@{
                 Backend = $backend; Model = $modelLabel; Status = 'Failed'; SkipReason = '全部测试图均执行失败'
-                Device = $deviceLabel; ColdStartMs = $coldMs; WarmAvgMs = 'N/A'
+                Device = $deviceLabel; ColdStartMs = $coldMs; ColdStartLog = $coldLog; ColdStartError = $coldError; WarmAvgMs = 'N/A'
                 AvgPsnrY = 'N/A'; AvgPsnrRgb = 'N/A'; AvgSsimY = 'N/A'
             })
         }
     }
 } finally {
-    Remove-Item -LiteralPath $workStage -Recurse -Force -ErrorAction SilentlyContinue
+    if ($workCreated) { Remove-IUKJobDirectory $root $workStage 'bench-stage' }
 }
 
 # Export CSV
 $csvPath = Join-Path $OutputDir 'benchmark_results.csv'
-$records | Export-Csv -LiteralPath $csvPath -Encoding utf8BOM
+$records | Export-Csv -LiteralPath $csvPath -Encoding utf8NoBOM
 
 # Export comparison_manifest.json for ImageComparator.ps1
 $compManifestPath = Join-Path $OutputDir 'comparison_manifest.json'
@@ -415,6 +414,8 @@ $md = [System.Collections.Generic.List[string]]::new()
 [void]$md.Add("|---|---|---|---:|---:|---:|---:|---:|---|")
 foreach ($s in $backendSummaries) {
     $note = if ($s.SkipReason) { $s.SkipReason } else { $s.Device }
+    if ($s.ColdStartError) { $note += "。冷启动失败，见 $($s.ColdStartLog)" }
+    $note = $note -replace '\|', '\|' -replace '\r\n|\n|\r', ' '
     [void]$md.Add("| $($s.Backend) | $($s.Model) | $($s.Status) | $($s.ColdStartMs) | $($s.WarmAvgMs) | $($s.AvgPsnrY) | $($s.AvgPsnrRgb) | $($s.AvgSsimY) | $note |")
 }
 [void]$md.Add("")
@@ -435,6 +436,6 @@ return [pscustomobject]@{
     CsvPath = $csvPath
     ReportPath = $mdPath
     ComparisonManifestPath = $compManifestPath
-    BackendSummaries = @($backendSummaries)
-    Records = @($records)
+    BackendSummaries = $backendSummaries.ToArray()
+    Records = $records.ToArray()
 }

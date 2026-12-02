@@ -43,61 +43,65 @@ namespace ImageUpscaleKit.UI
             if (!File.Exists(filePath))
                 throw new FileNotFoundException("Image file not found.", filePath);
 
-            byte[] bytes = File.ReadAllBytes(filePath);
-            using (var ms = new MemoryStream(bytes, false))
-            using (var src = Image.FromStream(ms, false, true))
+            using (var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+            using (var src = Image.FromStream(stream, false, true))
             {
                 int w = src.Width;
                 int h = src.Height;
                 if (w <= 0 || h <= 0)
                     throw new InvalidOperationException("Invalid image dimensions.");
 
-                var baseBmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
-                baseBmp.SetResolution(96f, 96f);
-                using (var g = Graphics.FromImage(baseBmp))
-                {
-                    g.CompositingMode = CompositingMode.SourceCopy;
-                    g.CompositingQuality = CompositingQuality.HighSpeed;
-                    g.InterpolationMode = InterpolationMode.NearestNeighbor;
-                    g.PixelOffsetMode = PixelOffsetMode.Half;
-                    g.DrawImage(src, new Rectangle(0, 0, w, h), 0, 0, w, h, GraphicsUnit.Pixel);
-                }
-
                 var pyramid = new ImagePyramid
                 {
                     FilePath = Path.GetFullPath(filePath),
                     OriginalWidth = w,
                     OriginalHeight = h,
-                    FileSizeBytes = bytes.LongLength,
+                    FileSizeBytes = stream.Length,
                     HasAlpha = Image.IsAlphaPixelFormat(src.PixelFormat)
                 };
-                pyramid._levels.Add(baseBmp);
-
-                // Precompute downscaled mipmap levels for large images (>2048px)
-                // so zooming and panning remain responsive without re-decoding files.
-                Bitmap prev = baseBmp;
-                while ((prev.Width > 2048 || prev.Height > 2048) && pyramid._levels.Count < 4)
+                try
                 {
-                    int nw = Math.Max(1, prev.Width / 2);
-                    int nh = Math.Max(1, prev.Height / 2);
-                    if (nw < 256 && nh < 256)
-                        break;
-
-                    var next = new Bitmap(nw, nh, PixelFormat.Format32bppPArgb);
-                    next.SetResolution(96f, 96f);
-                    using (var g = Graphics.FromImage(next))
+                    var baseBmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+                    pyramid._levels.Add(baseBmp);
+                    baseBmp.SetResolution(96f, 96f);
+                    using (var g = Graphics.FromImage(baseBmp))
                     {
                         g.CompositingMode = CompositingMode.SourceCopy;
-                        g.CompositingQuality = CompositingQuality.HighQuality;
-                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                        g.DrawImage(prev, new Rectangle(0, 0, nw, nh));
+                        g.CompositingQuality = CompositingQuality.HighSpeed;
+                        g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                        g.PixelOffsetMode = PixelOffsetMode.Half;
+                        g.DrawImage(src, new Rectangle(0, 0, w, h), 0, 0, w, h, GraphicsUnit.Pixel);
                     }
-                    pyramid._levels.Add(next);
-                    prev = next;
-                }
 
-                return pyramid;
+                    // Precompute smaller levels to keep zoom and pan responsive.
+                    Bitmap prev = baseBmp;
+                    while ((prev.Width > 2048 || prev.Height > 2048) && pyramid._levels.Count < 4)
+                    {
+                        int nw = Math.Max(1, prev.Width / 2);
+                        int nh = Math.Max(1, prev.Height / 2);
+                        if (nw < 256 && nh < 256)
+                            break;
+
+                        var next = new Bitmap(nw, nh, PixelFormat.Format32bppPArgb);
+                        pyramid._levels.Add(next);
+                        next.SetResolution(96f, 96f);
+                        using (var g = Graphics.FromImage(next))
+                        {
+                            g.CompositingMode = CompositingMode.SourceCopy;
+                            g.CompositingQuality = CompositingQuality.HighQuality;
+                            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                            g.DrawImage(prev, new Rectangle(0, 0, nw, nh));
+                        }
+                        prev = next;
+                    }
+                    return pyramid;
+                }
+                catch
+                {
+                    pyramid.Dispose();
+                    throw;
+                }
             }
         }
 
@@ -497,23 +501,30 @@ namespace ImageUpscaleKit.UI
 
         private ImagePyramid GetActiveResultPyramid()
         {
-            if (_activeResultIndex < 0 || _activeResultIndex >= _results.Count)
+            return GetResultPyramid(_activeResultIndex);
+        }
+
+        private ImagePyramid GetResultPyramid(int index)
+        {
+            if (index < 0 || index >= _results.Count)
                 return null;
 
             ImagePyramid cached;
-            if (_resultCache.TryGetValue(_activeResultIndex, out cached) && cached != null)
+            if (_resultCache.TryGetValue(index, out cached))
                 return cached;
 
-            var item = _results[_activeResultIndex];
-            if (item == null || string.IsNullOrWhiteSpace(item.FilePath) || !File.Exists(item.FilePath))
-                return null;
-
-            cached = ImagePyramid.Load(item.FilePath);
-            item.Width = cached.OriginalWidth;
-            item.Height = cached.OriginalHeight;
-            item.FileSizeBytes = cached.FileSizeBytes;
-            _resultCache[_activeResultIndex] = cached;
+            cached = LoadResultPyramid(_results[index]);
+            _resultCache[index] = cached;
             return cached;
+        }
+
+        private static ImagePyramid LoadResultPyramid(ComparatorResultItem item)
+        {
+            var image = ImagePyramid.Load(item.FilePath);
+            item.Width = image.OriginalWidth;
+            item.Height = image.OriginalHeight;
+            item.FileSizeBytes = image.FileSizeBytes;
+            return image;
         }
 
         public void LoadOriginal(string filePath)
@@ -523,13 +534,9 @@ namespace ImageUpscaleKit.UI
             double oldLeftW = oldRefW * _leftViewport.Zoom;
             double oldRightW = oldRefW * _rightViewport.Zoom;
 
+            var next = string.IsNullOrWhiteSpace(filePath) ? null : ImagePyramid.Load(filePath);
             _original?.Dispose();
-            _original = null;
-
-            if (!string.IsNullOrWhiteSpace(filePath))
-            {
-                _original = ImagePyramid.Load(filePath);
-            }
+            _original = next;
 
             if (!hadAny && _original != null)
             {
@@ -568,27 +575,25 @@ namespace ImageUpscaleKit.UI
             double oldLeftW = oldRefW > 0 ? oldRefW * _leftViewport.Zoom : 0.0;
             double oldRightW = oldRefW > 0 ? oldRefW * _rightViewport.Zoom : 0.0;
 
-            DisposeResultCache();
-            _results.Clear();
+            var next = new List<ComparatorResultItem>();
             if (items != null)
             {
                 foreach (var obj in items)
                 {
                     var it = obj as ComparatorResultItem;
                     if (it != null)
-                        _results.Add(it);
+                        next.Add(it);
                 }
             }
 
-            if (_results.Count == 0)
-            {
-                _activeResultIndex = -1;
-            }
-            else
-            {
-                _activeResultIndex = Math.Max(0, Math.Min(_results.Count - 1, selectIndex));
-                GetActiveResultPyramid();
-            }
+            int nextIndex = next.Count == 0 ? -1 : Math.Max(0, Math.Min(next.Count - 1, selectIndex));
+            var nextImage = nextIndex < 0 ? null : LoadResultPyramid(next[nextIndex]);
+            DisposeResultCache();
+            _results.Clear();
+            _results.AddRange(next);
+            _activeResultIndex = nextIndex;
+            if (nextImage != null)
+                _resultCache[nextIndex] = nextImage;
 
             if (oldRefW == 0 && ReferenceWidth > 0)
             {
@@ -625,6 +630,8 @@ namespace ImageUpscaleKit.UI
             double oldLeftW = oldRefW > 0 ? oldRefW * _leftViewport.Zoom : 0.0;
             double oldRightW = oldRefW > 0 ? oldRefW * _rightViewport.Zoom : 0.0;
 
+            bool willDisplay = select || _activeResultIndex < 0 || existing == _activeResultIndex;
+            var nextImage = willDisplay ? LoadResultPyramid(item) : null;
             if (existing >= 0)
             {
                 if (_resultCache.TryGetValue(existing, out var oldPyr))
@@ -635,12 +642,16 @@ namespace ImageUpscaleKit.UI
                 _results[existing] = item;
                 if (select)
                     _activeResultIndex = existing;
+                if (willDisplay)
+                    _resultCache[existing] = nextImage;
             }
             else
             {
                 _results.Add(item);
                 if (select || _activeResultIndex < 0)
                     _activeResultIndex = _results.Count - 1;
+                if (willDisplay)
+                    _resultCache[_results.Count - 1] = nextImage;
             }
 
             GetActiveResultPyramid();
@@ -675,8 +686,8 @@ namespace ImageUpscaleKit.UI
             double oldLeftW = oldRefW > 0 ? oldRefW * _leftViewport.Zoom : 0.0;
             double oldRightW = oldRefW > 0 ? oldRefW * _rightViewport.Zoom : 0.0;
 
+            GetResultPyramid(clamped);
             _activeResultIndex = clamped;
-            GetActiveResultPyramid();
 
             if (oldLeftW > 0 && ReferenceWidth > 0)
             {

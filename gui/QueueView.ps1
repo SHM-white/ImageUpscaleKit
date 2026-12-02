@@ -373,11 +373,11 @@ $btnOpenResult.Add_Click({
 $btnOpenOutDir.Add_Click({
     $dir = if ($txtOutDir.Text -and -not $chkAutoOut.Checked) { $txtOutDir.Text } elseif ($state.LastOutputDir) { $state.LastOutputDir } else { Join-Path $Root 'output' }
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-    Start-Process explorer.exe $dir
+    Invoke-Item -LiteralPath $dir
 })
 
 $btnOpenLogs.Add_Click({
     $p = Join-Path $Root 'logs'
     New-Item -ItemType Directory -Force -Path $p | Out-Null
-    Start-Process explorer.exe $p
+    Invoke-Item -LiteralPath $p
 })

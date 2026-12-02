@@ -8,7 +8,7 @@
    - 来源：https://github.com/nihui/realcugan-ncnn-vulkan （发布版本 `20220728`，MIT 许可）
    - 运行在 Vulkan API 上，**Intel Arc B580、AMD、NVIDIA 均可开箱即用，无需 CUDA/PyTorch/ComfyUI**。
    - 一键安装：`Setup.cmd -Engine realcugan` 或 `pwsh -NoProfile -File .\Setup-RealCUGAN.ps1`（自动校验安装包 SHA-256）。
-   - 支持模型族：`models-se`（标准）、`models-pro`（进阶降噪/画质）、`models-nose`（无降噪保守锐利），支持 2×/3×/4× 与降噪等级 `-1/0/1/2/3`。
+   - `models-se` 的 2× 支持 `-1/0/1/2/3`，3×/4× 支持 `-1/0/3`。`models-pro` 的 2×/3× 支持 `-1/0/3`。`models-nose` 仅支持 2× 和 `-1`。可照抄的组合见 [中文场景配方](../examples/RECIPES.zh-CN.md#2-real-cugan-降噪与倍率权衡)。
    - 为避免原生命令行在含中文/空格路径下读取失败，脚本自动通过 `temp/realcugan-job-*` 英文临时文件桥接，并支持 `.bmp`/`.tif` 输入自动转码。
 
 2. **SwinIR 与 HAT（复用 ComfyUI 原生 `spandrel` 节点）**
@@ -32,7 +32,7 @@ Get-IUKModelStatus
 # 仅显示已安装模型
 Get-IUKModelStatus -InstalledOnly
 
-# 按需下载 SwinIR 或 HAT 模型到 ComfyUI\models\upscale_models（自动校验 SHA-256）
+# 下载到 ComfyUI\models\upscale_models，存在固定摘要时核对 SHA-256
 Install-IUKModel -ModelId swinir-realsr-x4-gan -ComfyInstallDir D:\AI\ComfyUI_Windows_portable_xpu
 Install-IUKModel -ModelId hat-sr-x4 -ComfyInstallDir D:\AI\ComfyUI_Windows_portable_xpu
 ```

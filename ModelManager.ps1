@@ -1,4 +1,4 @@
-﻿function Get-IUKModelRegistry {
+function Get-IUKModelRegistry {
     param(
         [string]$Root = $PSScriptRoot,
         [string]$Family
@@ -7,7 +7,8 @@
     if (-not (Test-Path -LiteralPath $regPath -PathType Leaf)) {
         throw "Model registry not found: $regPath"
     }
-    $reg = Get-Content -LiteralPath $regPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $reg = Get-Content -LiteralPath $regPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    if (-not $reg.models) { throw "Model registry has no entries: $regPath" }
     $items = @($reg.models)
     if ($Family) {
         $items = @($items | Where-Object { [string]$_.family -ieq $Family })
@@ -23,6 +24,7 @@ function Resolve-IUKComfyModelSubdir {
     if ([string]::IsNullOrWhiteSpace($ComfyInstallDir) -or -not (Test-Path -LiteralPath $ComfyInstallDir -PathType Container)) {
         return ''
     }
+    $ComfyInstallDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ComfyInstallDir)
     $nested = Join-Path $ComfyInstallDir ("ComfyUI\models\$Subfolder")
     if (Test-Path -LiteralPath (Join-Path $ComfyInstallDir 'ComfyUI') -PathType Container) {
         return $nested
@@ -38,6 +40,10 @@ function Resolve-IUKModelTargetPath {
         [string]$TargetDirOverride = ''
     )
     $fileName = [string]($Entry.check_relative_path ?? $Entry.filename)
+    if (-not $fileName -or [IO.Path]::IsPathRooted($fileName) -or $fileName.Contains(':') -or
+        ($fileName -split '[/\\]') -contains '..' -or -not [IO.Path]::GetFileName($fileName)) {
+        throw "Invalid registry target path for '$($Entry.id)': $fileName"
+    }
     if ($TargetDirOverride) {
         return (Join-Path $TargetDirOverride ([IO.Path]::GetFileName($fileName)))
     }
@@ -70,9 +76,10 @@ function Get-IUKModelStatus {
         try {
             . (Join-Path $Root 'ConfigHelpers.ps1')
             $allCfg = Get-IUKConfig -Root $Root
+            if ($allCfg.LocalReadError) { Write-Warning "Could not read local config: $($allCfg.LocalPath)" }
             $inst = Get-IUKActiveComfyInstance -LocalCfg $allCfg.Local
             if ($inst -and $inst.install_dir) { $ComfyInstallDir = [string]$inst.install_dir }
-        } catch {}
+        } catch { Write-Warning "Could not resolve the configured ComfyUI directory: $_" }
     }
 
     $entries = @(Get-IUKModelRegistry -Root $Root -Family $Family)
@@ -83,8 +90,11 @@ function Get-IUKModelStatus {
         $installed = $false
         $sizeBytes = 0L
         if ($resolved -and (Test-Path -LiteralPath $resolved -PathType Leaf)) {
-            $installed = $true
-            $sizeBytes = (Get-Item -LiteralPath $resolved).Length
+            $sizeBytes = (Get-Item -LiteralPath $resolved -ErrorAction Stop).Length
+            $installed = $sizeBytes -gt 0
+            if ($installed -and $e.id -eq 'realesrgan-x4plus-anime') {
+                $installed = Test-Path -LiteralPath ([IO.Path]::ChangeExtension($resolved, '.param')) -PathType Leaf
+            }
         }
         if ($InstalledOnly -and -not $installed) { continue }
 
@@ -111,7 +121,7 @@ function Get-IUKModelStatus {
             Notes = [string]($e.notes ?? '')
         })
     }
-    return @($list)
+    return $list.ToArray()
 }
 
 function Install-IUKModel {
@@ -122,6 +132,9 @@ function Install-IUKModel {
         [string]$TargetDir = '',
         [switch]$Force
     )
+    $ErrorActionPreference = 'Stop'
+    . (Join-Path $PSScriptRoot 'ConfigHelpers.ps1')
+    $Root = Resolve-IUKFilePath $Root
     $entries = @(Get-IUKModelRegistry -Root $Root)
     $entry = @($entries | Where-Object { $_.id -eq $ModelId }) | Select-Object -First 1
     if (-not $entry) { throw "Model ID not found in registry: $ModelId" }
@@ -133,22 +146,33 @@ function Install-IUKModel {
         throw "No download URL configured for model '$ModelId'."
     }
 
-    if ([string]$entry.id -eq 'realcugan-ncnn-vulkan-pack') {
-        & (Join-Path $Root 'Setup-RealCUGAN.ps1')
-        return (Resolve-IUKModelTargetPath -Entry $entry -Root $Root)
-    }
-    if ([string]$entry.id -eq 'realesrgan-x4plus-anime') {
-        & (Join-Path $Root 'Setup.ps1') -Engine ncnn
-        return (Resolve-IUKModelTargetPath -Entry $entry -Root $Root)
+    if ($entry.id -in 'realcugan-ncnn-vulkan-pack','realesrgan-x4plus-anime') {
+        $engine = if ($entry.id -eq 'realcugan-ncnn-vulkan-pack') { 'realcugan' } else { 'ncnn' }
+        $setupLog = New-IUKRunLog $Root 'model-manager'
+        try {
+            Write-IUKRunLog $setupLog 'model-manager' "Installing bundled model '$ModelId' via Setup ($engine)."
+            $setupScript = if ($engine -eq 'ncnn') { 'Setup-RealESRGAN.ps1' } else { 'Setup-RealCUGAN.ps1' }
+            & (Join-Path $Root $setupScript) | Out-Null
+            $result = Resolve-IUKModelTargetPath -Entry $entry -Root $Root
+            if (-not [IO.File]::Exists($result) -or [IO.FileInfo]::new($result).Length -eq 0) {
+                throw "Setup completed without installing '$result'."
+            }
+            if ($engine -eq 'ncnn' -and -not [IO.File]::Exists([IO.Path]::ChangeExtension($result, '.param'))) {
+                throw "Setup completed without installing the model parameter file for '$result'."
+            }
+            Write-IUKRunLog $setupLog 'model-manager' "Installed: $result"
+            return $result
+        } catch {
+            Write-IUKFailureLog $setupLog 'model-manager' $_.Exception.Message
+            throw "Setup failed for '$ModelId'. Log: $setupLog`n$($_.Exception.Message)"
+        }
     }
 
     if (-not $ComfyInstallDir -and -not $TargetDir -and (Test-Path -LiteralPath (Join-Path $Root 'ConfigHelpers.ps1') -PathType Leaf)) {
-        try {
-            . (Join-Path $Root 'ConfigHelpers.ps1')
-            $allCfg = Get-IUKConfig -Root $Root
-            $inst = Get-IUKActiveComfyInstance -LocalCfg $allCfg.Local
-            if ($inst -and $inst.install_dir) { $ComfyInstallDir = [string]$inst.install_dir }
-        } catch {}
+        $allCfg = Get-IUKConfig -Root $Root
+        if ($allCfg.LocalReadError) { throw "Could not read local config: $($allCfg.LocalPath). Provide -ComfyInstallDir or -TargetDir." }
+        $inst = Get-IUKActiveComfyInstance -LocalCfg $allCfg.Local
+        if ($inst -and $inst.install_dir) { $ComfyInstallDir = [string]$inst.install_dir }
     }
 
     $dest = Resolve-IUKModelTargetPath -Entry $entry -Root $Root -ComfyInstallDir $ComfyInstallDir -TargetDirOverride $TargetDir
@@ -156,73 +180,102 @@ function Install-IUKModel {
         throw "Target directory could not be resolved for '$ModelId'. Provide -TargetDir or -ComfyInstallDir."
     }
 
-    if ((Test-Path -LiteralPath $dest -PathType Leaf) -and -not $Force) {
-        $existingHash = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash
-        if (-not $entry.sha256 -or $existingHash -ieq [string]$entry.sha256) {
-            Write-Host "Model already installed and verified: $dest"
-            return $dest
-        }
-    }
-
-    $parent = Split-Path -Parent $dest
-    New-Item -ItemType Directory -Force -Path $parent | Out-Null
-    $tmp = "$dest.tmp.$([guid]::NewGuid().ToString('N'))"
-    $handler = [System.Net.Http.HttpClientHandler]::new()
-    $handler.AllowAutoRedirect = $true
-    $http = [System.Net.Http.HttpClient]::new($handler)
-    $http.Timeout = [TimeSpan]::FromMinutes(30)
-    $http.DefaultRequestHeaders.UserAgent.ParseAdd('ImageUpscaleKit/1.0')
+    $dest = Resolve-IUKFilePath $dest
+    $parent = [IO.Path]::GetDirectoryName($dest)
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try { $key = [Convert]::ToHexString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($dest.ToUpperInvariant()))) }
+    finally { $hash.Dispose() }
+    # The lock is released by the OS if the GUI forcibly ends its installer process.
+    $tmp = Join-Path $parent ".iuk-model-$key.part"
+    $log = New-IUKRunLog $Root 'model-manager'
+    $mutex = [Threading.Mutex]::new($false, "Global\ImageUpscaleKit.Model.$key")
+    $ownsLock = $false
     try {
-        Write-Host "Downloading $($entry.name) from $($entry.download_url)..."
-        $resp = $http.GetAsync([string]$entry.download_url, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
-        if (-not $resp.IsSuccessStatusCode) {
-            throw "Download failed (HTTP $([int]$resp.StatusCode)): $($entry.download_url)"
+        try { $ownsLock = $mutex.WaitOne(0) }
+        catch [Threading.AbandonedMutexException] { $ownsLock = $true }
+        if (-not $ownsLock) { throw "Another model install is writing to: $dest" }
+        if ([IO.Directory]::Exists($dest)) { throw "Model target is a directory: $dest" }
+        [void][IO.Directory]::CreateDirectory($parent)
+        [IO.File]::Delete($tmp)
+        if ([IO.File]::Exists($dest) -and -not $Force -and [IO.FileInfo]::new($dest).Length -gt 0) {
+            if (-not $entry.sha256) {
+                Write-Host "Model already present (no pinned SHA-256): $dest"
+                return $dest
+            }
+            if ((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash -ieq [string]$entry.sha256) {
+                Write-Host "Model already installed and verified: $dest"
+                return $dest
+            }
         }
-        $totalBytes = $resp.Content.Headers.ContentLength
-        $inStream = $resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
-        $outStream = [IO.File]::Create($tmp)
+
+        $http = [Net.Http.HttpClient]::new()
+        $http.Timeout = [Threading.Timeout]::InfiniteTimeSpan
+        $timeout = [Threading.CancellationTokenSource]::new([TimeSpan]::FromMinutes(30))
         try {
-            $buf = [byte[]]::new(65536)
-            $readTotal = 0L
-            $lastPct = -10
-            $nextUnknownMb = 5L
-            while (($n = $inStream.Read($buf, 0, $buf.Length)) -gt 0) {
-                $outStream.Write($buf, 0, $n)
-                $readTotal += $n
-                if ($totalBytes -and $totalBytes -gt 0) {
-                    $pct = [int][Math]::Floor(($readTotal * 100.0) / $totalBytes)
-                    if ($pct -ge ($lastPct + 10) -or $pct -eq 100) {
-                        $lastPct = $pct
-                        Write-Host ("Progress: {0}% ({1:F1} / {2:F1} MB)" -f $pct, ($readTotal / 1MB), ($totalBytes / 1MB))
-                    }
-                } elseif (($readTotal / 1MB) -ge $nextUnknownMb) {
-                    Write-Host ("Progress: {0:F1} MB downloaded" -f ($readTotal / 1MB))
-                    $nextUnknownMb += 5L
+            $http.DefaultRequestHeaders.UserAgent.ParseAdd('ImageUpscaleKit/1.0')
+            $message = "Downloading $($entry.name) from $($entry.download_url) to $dest"
+            Write-IUKRunLog $log 'model-manager' $message
+            Write-Host $message
+            $response = $http.GetAsync([string]$entry.download_url, [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $timeout.Token).GetAwaiter().GetResult()
+            try {
+                if (-not $response.IsSuccessStatusCode) {
+                    throw "Download failed (HTTP $([int]$response.StatusCode) $($response.ReasonPhrase)): $($entry.download_url)"
                 }
-            }
-            if ($totalBytes -and $totalBytes -gt 0 -and $lastPct -lt 100) {
-                Write-Host ("Progress: 100% ({0:F1} / {1:F1} MB)" -f ($readTotal / 1MB), ($totalBytes / 1MB))
-            }
+                $totalBytes = $response.Content.Headers.ContentLength
+                $readTotal = 0L
+                $inStream = $response.Content.ReadAsStreamAsync($timeout.Token).GetAwaiter().GetResult()
+                try {
+                    $outStream = [IO.File]::Open($tmp, [IO.FileMode]::CreateNew)
+                    try {
+                        $buffer = [byte[]]::new(65536)
+                        $lastPct = 0
+                        $nextUnknownMb = 5L
+                        while (($count = $inStream.ReadAsync($buffer, 0, $buffer.Length, $timeout.Token).GetAwaiter().GetResult()) -gt 0) {
+                            $outStream.Write($buffer, 0, $count)
+                            $readTotal += $count
+                            if ($totalBytes -gt 0) {
+                                $pct = [Math]::Min(99, [Math]::Floor($readTotal * 100.0 / $totalBytes))
+                                if ($pct -ge ($lastPct + 10)) {
+                                    $lastPct = $pct
+                                    Write-Host ("Progress: {0}% ({1:F1} / {2:F1} MB)" -f $pct, ($readTotal / 1MB), ($totalBytes / 1MB))
+                                }
+                            } elseif (($readTotal / 1MB) -ge $nextUnknownMb) {
+                                Write-Host ("Progress: {0:F1} MB downloaded" -f ($readTotal / 1MB))
+                                $nextUnknownMb += 5L
+                            }
+                        }
+                    } finally { $outStream.Dispose() }
+                } finally { $inStream.Dispose() }
+                if ($readTotal -eq 0) { throw 'Downloaded file is empty.' }
+                if ($null -ne $totalBytes -and $readTotal -ne $totalBytes) {
+                    throw "Incomplete download for '$ModelId' (expected $totalBytes bytes, received $readTotal)."
+                }
+            } finally { $response.Dispose() }
         } finally {
-            $outStream.Dispose()
-            $inStream.Dispose()
-            $resp.Dispose()
+            $timeout.Dispose()
+            $http.Dispose()
         }
-        if (-not (Test-Path -LiteralPath $tmp -PathType Leaf) -or (Get-Item -LiteralPath $tmp).Length -eq 0) {
-            throw "Downloaded file is empty: $($entry.download_url)"
-        }
+
         $actualHash = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash
-        if ($entry.sha256 -and ($actualHash -ine [string]$entry.sha256)) {
+        if ($entry.sha256 -and $actualHash -ine [string]$entry.sha256) {
             throw "SHA-256 mismatch for '$ModelId'. Expected: $($entry.sha256), Actual: $actualHash"
         }
         [IO.File]::Move($tmp, $dest, $true)
-        Write-Host "Installed model: $dest (SHA256: $actualHash)" -ForegroundColor Green
+        $verification = if ($entry.sha256) { 'pinned SHA-256 verified' } else { 'no pinned SHA-256' }
+        $message = "Installed model: $dest ($verification; SHA-256: $actualHash)"
+        Write-IUKRunLog $log 'model-manager' $message
+        Write-Host $message -ForegroundColor Green
         return $dest
+    } catch {
+        Write-IUKFailureLog $log 'model-manager' $_.Exception.Message
+        throw "Model install failed for '$ModelId'. Log: $log`n$($_.Exception.Message)"
     } finally {
-        $http.Dispose()
-        $handler.Dispose()
-        if (Test-Path -LiteralPath $tmp) {
-            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
-        }
+        try {
+            if ($ownsLock) {
+                try { [IO.File]::Delete($tmp) }
+                catch { Write-Warning "Could not remove model staging file '$tmp': $_" }
+                $mutex.ReleaseMutex()
+            }
+        } finally { $mutex.Dispose() }
     }
 }

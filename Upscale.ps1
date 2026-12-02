@@ -30,6 +30,7 @@ param(
     [string]$ComfyParamsJson,
     [ValidateSet(-1,0,1,2,3)] [int]$NoiseLevel = -1,
     [ValidateRange(0,3)] [int]$SyncGap = 3,
+    [string]$LogPath,
     [switch]$DryRun
 )
 
@@ -71,6 +72,7 @@ if ($Engine -eq 'anime4kcpp') {
     if ($Scale -and $Scale -notin 'auto','2') { throw 'Anime4KCPP 仅支持 2× / Anime4KCPP accepts -Scale 2 or auto.' }
     $acParams = @{ InputPath=$InputPath; Device=$AcDevice; DryRun=$DryRun }
     if ($OutputPath) { $acParams.OutputPath=$OutputPath }
+    if ($LogPath) { $acParams.LogPath=$LogPath }
     if ($Model) { $acParams.Model=$Model }
     if ($AcProcessor) { $acParams.Processor=$AcProcessor }
     if ($ExistingOutput) { $acParams.ExistingOutput=$ExistingOutput }
@@ -82,6 +84,7 @@ if ($Engine -eq 'magpie') {
     # PowerShell script calls require a hashtable for named parameter splatting.
     $bridgeParams = @{ InputPath = $InputPath; DryRun = $DryRun }
     if ($OutputPath) { $bridgeParams.OutputPath = $OutputPath }
+    if ($LogPath) { $bridgeParams.LogPath = $LogPath }
     if ($Scale) { $bridgeParams.TargetScale = $Scale }
     if ($MagpiePreset) { $bridgeParams.Preset = $MagpiePreset }
     else {
@@ -106,6 +109,7 @@ if ($Engine -eq 'magpie') {
 if ($Engine -eq 'comfyui') {
     $comfyParamsSplat = @{ InputPath = $InputPath; DryRun = $DryRun }
     if ($OutputPath) { $comfyParamsSplat.OutputPath = $OutputPath }
+    if ($LogPath) { $comfyParamsSplat.LogPath = $LogPath }
     if ($ComfyEndpoint) { $comfyParamsSplat.ApiUrl = $ComfyEndpoint }
     if ($ComfyInstance) { $comfyParamsSplat.InstanceName = $ComfyInstance }
     if ($ComfyPreset) { $comfyParamsSplat.PresetName = $ComfyPreset }
@@ -128,6 +132,7 @@ if ($Engine -eq 'comfyui') {
 if ($Engine -eq 'realcugan') {
     $rcParams = @{ InputPath = $InputPath; DryRun = $DryRun }
     if ($OutputPath) { $rcParams.OutputPath = $OutputPath }
+    if ($LogPath) { $rcParams.LogPath = $LogPath }
     if ($Model) { $rcParams.Model = $Model }
     if ($Scale -and $Scale -ne 'auto') { $rcParams.Scale = $Scale }
     if ($PSBoundParameters.ContainsKey('NoiseLevel')) { $rcParams.NoiseLevel = $NoiseLevel }
@@ -145,12 +150,15 @@ if ($Engine -eq 'realcugan') {
 $n = $Cfg.ncnn
 function Detect-Scale([string]$Name) { if ($Name -match '(?i)(?:^|[^0-9])([234])x') { return $Matches[1] }; if ($Name -match '(?i)x([234])(?:[^0-9]|$)') { return $Matches[1] }; return '4' }
 
-$inputs = Get-IUKImageInputs $InputPath
+$inputs = Get-IUKImageInputs $InputPath @('.png','.jpg','.jpeg','.webp','.bmp','.gif','.tif','.tiff') -RequireSupportedExtension
 $InputItem = $inputs.Item
 $InputPath = $InputItem.FullName
 $Backend = Resolve-IUKFilePath ([string]$n.backend_path) $Root
 $ModelDir = Resolve-IUKFilePath ([string]$n.model_dir) $Root
 if (-not $Model) { $Model = [string]$n.model }
+if (-not $Model -or $Model.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0 -or $Model -in '.','..') {
+    throw 'NCNN -Model must be a model name in the configured model directory.'
+}
 if (-not $Scale) { $Scale = [string]$n.scale }
 if (-not $Gpu) { $Gpu = [string]$n.gpu }
 if (-not $Threads) { $Threads = [string]$n.threads }
@@ -186,42 +194,80 @@ if (([IO.Path]::TrimEndingDirectorySeparator($InputPath) -eq [IO.Path]::TrimEndi
 if (-not $InputItem.PSIsContainer -and [IO.Path]::GetExtension($OutputPath) -notin '.png','.jpg','.jpeg','.webp') {
     throw 'NCNN 输出文件须为 PNG、JPEG 或 WebP / NCNN output file must end in .png, .jpg, .jpeg or .webp.'
 }
-$cliArgs = @('-i',$InputPath,'-o',$OutputPath,'-m',$ModelDir,'-n',$Model,'-s',$Scale,'-t',[string]$Tile)
+$nativeFormat = $Format
+if (-not $InputItem.PSIsContainer) {
+    $nativeFormat = [IO.Path]::GetExtension($OutputPath).TrimStart('.').ToLowerInvariant()
+    if ($nativeFormat -eq 'jpeg') { $nativeFormat = 'jpg' }
+}
+$nativeOutput = if ($InputItem.PSIsContainer) { 'out' } else { "out\image.$nativeFormat" }
+$nativeInput = if ($InputItem.PSIsContainer) { 'in' } else { 'in\image' + $InputItem.Extension.ToLowerInvariant() }
+$cliArgs = @('-i',$nativeInput,'-o',$nativeOutput,'-m','models','-n',$Model,'-s',$Scale,'-t',[string]$Tile)
 if ($Gpu -and $Gpu -ne 'auto') { $cliArgs += @('-g',$Gpu) }
 if ($Threads) { $cliArgs += @('-j',$Threads) }
-$cliArgs += @('-f',$Format)
+$cliArgs += @('-f',$nativeFormat)
 if ($UseTta) { $cliArgs += '-x' }
 if ($UseVerbose) { $cliArgs += '-v' }
 $backendExists = Test-Path -LiteralPath $Backend -PathType Leaf
 $missingModels = @($modelPaths | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
-if ($DryRun) {
-    # The native directory scan considers every regular file, in ordinal filename order.
-    $names = [string[]]$inputs.Files.Name
-    [Array]::Sort($names, [StringComparer]::Ordinal)
-    $lastStem = ''
-    $jobs = foreach ($name in $names) {
-        if ($InputItem.PSIsContainer) {
-            $stem = [IO.Path]::GetFileNameWithoutExtension($name)
-            $outputName = if ($stem -ceq $lastStem) { $name } else { $stem }
-            $lastStem = $stem
-            @{ input = Join-Path $InputPath $name; output = Join-Path $OutputPath "$outputName.$Format" }
-        } else {
-            @{ input = $InputPath; output = $OutputPath }
+$names = [string[]]$inputs.Files.Name
+[Array]::Sort($names, [StringComparer]::Ordinal)
+$lastStem = ''
+$jobs = @(for ($i = 0; $i -lt $names.Count; $i++) {
+    $name = $names[$i]
+    if ($InputItem.PSIsContainer) {
+        $stem = [IO.Path]::GetFileNameWithoutExtension($name)
+        $outputName = if ($stem -ceq $lastStem) { $name } else { $stem }
+        $lastStem = $stem
+        $stagedStem = 'image{0:D8}' -f $i
+        @{
+            input = Join-Path $InputPath $name
+            output = Join-Path $OutputPath "$outputName.$Format"
+            stageInput = "in\$stagedStem" + [IO.Path]::GetExtension($name).ToLowerInvariant()
+            stageOutput = "out\$stagedStem.$Format"
         }
+    } else {
+        @{ input = $InputPath; output = $OutputPath; stageInput = $nativeInput; stageOutput = $nativeOutput }
     }
-    Write-IUKDryRunPlan ncnn $ConfigPath $InputPath $OutputPath @($jobs) @{
-        executable = $Backend; arguments = $cliArgs; installed = $backendExists; missingModelFiles = $missingModels
+})
+Assert-IUKImageDestinations $jobs $inputs.Files
+if ($DryRun) {
+    Write-IUKDryRunPlan ncnn $ConfigPath $InputPath $OutputPath $jobs @{
+        executable = $Backend; arguments = $cliArgs; workingDirectory = 'temp/ncnn-job-<id>'
+        installed = $backendExists; modelDirectory = $ModelDir; missingModelFiles = $missingModels
     }
     return
 }
 if (-not $backendExists) { throw "NCNN backend not installed: $Backend. Run Setup.cmd -Engine ncnn." }
 if ($missingModels.Count) { throw "NCNN model files not found: $($missingModels -join ', ')" }
-$outputDir = if ($InputItem.PSIsContainer) { $OutputPath } else { Split-Path -Parent $OutputPath }
-[void][IO.Directory]::CreateDirectory($outputDir)
-$LogDir=Join-Path $Root 'logs'; New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
-$LogFile=Join-Path $LogDir ('ncnn-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'.log')
-Write-Host "Engine: NCNN / Real-ESRGAN"; Write-Host "Model : $Model"; Write-Host "Scale : x$Scale"; Write-Host "Input : $InputPath"; Write-Host "Output: $OutputPath"; Write-Host ''
-& $Backend @cliArgs 2>&1 | Tee-Object -FilePath $LogFile
-$Code=$LASTEXITCODE
-if ($Code -ne 0) { throw "NCNN upscale failed with exit code $Code. Log: $LogFile" }
+$logFile = New-IUKRunLog $Root 'ncnn' $LogPath
+$work = Join-Path $Root ('temp\ncnn-job-' + [guid]::NewGuid().ToString('N'))
+$workCreated = $false
+Write-Host "Engine: NCNN / Real-ESRGAN | Model: $Model | Scale: x$Scale | Log: $logFile"
+try {
+    Initialize-IUKJobDirectory $work
+    $workCreated = $true
+    foreach ($subdir in 'in','out','models') {
+        [void][IO.Directory]::CreateDirectory((Join-Path $work $subdir))
+    }
+    foreach ($path in $modelPaths) {
+        [IO.File]::Copy($path, (Join-Path $work ('models\' + [IO.Path]::GetFileName($path))))
+    }
+    foreach ($job in $jobs) {
+        Write-IUKRunLog $logFile 'ncnn' "$($job.stageInput) = $($job.input) -> $($job.output)"
+        [IO.File]::Copy($job.input, (Join-Path $work $job.stageInput))
+    }
+    Invoke-IUKNativeImageTool $Backend $work $cliArgs $logFile 'ncnn'
+    foreach ($job in $jobs) {
+        try { Assert-IUKEncodedImage (Join-Path $work $job.stageOutput) }
+        catch { throw "NCNN output failed for '$($job.input)': $_" }
+    }
+    foreach ($job in $jobs) {
+        Publish-IUKImageFile (Join-Path $work $job.stageOutput) $job.output
+    }
+} catch {
+    Write-IUKFailureLog $logFile 'ncnn' $_.Exception.Message
+    throw "NCNN failed. Log: $logFile`n$($_.Exception.Message)"
+} finally {
+    if ($workCreated) { Remove-IUKJobDirectory $Root $work 'ncnn-job' }
+}
 Write-Host "Done: $OutputPath" -ForegroundColor Green

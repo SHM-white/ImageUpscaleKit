@@ -26,11 +26,13 @@
 pwsh -NoProfile -File .\Benchmark.ps1 -Scale 2
 
 # 指定部分后端运行
-pwsh -NoProfile -File .\Benchmark.ps1 -Scale 2 -Backends anime4kcpp,realcugan,ncnn
+& .\Benchmark.ps1 -Scale 2 -Backends anime4kcpp,realcugan,ncnn -OutputDir '.\temp\对比 2x'
 
 # 在对比器中一键加载生成的多算法对比清单
-pwsh -NoProfile -STA -File .\ImageComparator.ps1 -ManifestPath .\temp\benchmark-<timestamp>\comparison_manifest.json
+pwsh -NoProfile -STA -File .\ImageComparator.ps1 -ManifestPath '.\temp\对比 2x\comparison_manifest.json'
 ```
+
+评测目录包含 `benchmark_results.csv`、`benchmark_report.md`、对比清单和逐次日志。未安装、离线或不支持所选倍率的后端会记录跳过原因。默认 2× 的 NCNN 评测会将内置 4× 模型切换为 `realesr-animevideov3`，HAT 内置预设需用 4×。Magpie 需显式传 `-IncludeMagpie` 并保持桌面解锁。各类命令见 [中文场景配方](../examples/RECIPES.zh-CN.md#6-批量队列画质对比和-benchmark)。
 
 ---
 
@@ -40,6 +42,6 @@ pwsh -NoProfile -STA -File .\ImageComparator.ps1 -ManifestPath .\temp\benchmark-
    - 所有 PSNR_Y 与 Wang et al. (2004) 11×11 高斯窗 SSIM_Y 均在 **sRGB BT.601 Y 分量**上计算。
    - 若某后端输出尺寸与参考原图不完全一致（例如 Magpie 窗口截图或非整数倍率输出），先通过高精度双三次（`HighQualityBicubic`）对齐至参考原图尺寸并在报告中标记 `bicubic_aligned_to_hr`。
 2. **冷启动与连续推理耗时分离**：
-   - 每个可用后端先单独执行第 1 张图像作为 **`ColdStartMs`**（包含进程启动与模型首次加载），随后连续执行全部图像记录单张耗时与平均 **`WarmAvgMs`**。
+   - 每个可用后端先执行第 1 张图像作为 **`ColdStartMs`**。失败时记录 `ColdStartError` 和 `ColdStartLog`，仍可继续评测。随后从第 1 张开始记录逐图耗时，**`WarmAvgMs`** 只汇总成功样本。本地 CLI 每张仍启动独立进程，ComfyUI 服务可能已加载权重。耗时包含入口和暂存开销。
 3. **生成式超分（USDU / SUPIR）评价提示**：
    - PSNR / SSIM 仅衡量像素级保真度；对于具备重绘生成能力的 Ultimate SD Upscale 与 SUPIR，必须结合对比器的 **局部放大（ROI）**、**滑块对比** 与人工五官/纹理一致性检查，不能仅凭 PSNR/SSIM 数值高低评判画质优劣。

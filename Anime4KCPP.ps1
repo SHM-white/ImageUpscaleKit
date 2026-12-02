@@ -6,6 +6,7 @@ param(
     [ValidateRange(-1,65535)] [int]$Device = -1,
     [ValidateSet('error','overwrite','rename')] [string]$ExistingOutput,
     [ValidateRange(1,256)] [int]$BatchSize,
+    [string]$LogPath,
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
@@ -56,6 +57,7 @@ $jobs = @(foreach ($file in $inputs.Files) {
     $destinations[$dest] = $true
     [pscustomobject]@{ input=$file.FullName; output=$dest }
 })
+Assert-IUKImageDestinations $jobs $inputs.Files
 $batches = @(for ($offset = 0; $offset -lt $jobs.Count; $offset += $BatchSize) {
     $last = [Math]::Min($offset + $BatchSize, $jobs.Count) - 1
     $files = @($jobs[$offset..$last])
@@ -83,9 +85,7 @@ if ($DryRun) {
     return
 }
 if (-not $backendExists) { throw 'Anime4KCPP is not installed. Run Setup.cmd -Engine anime4kcpp.' }
-$logDir = Join-Path $PSScriptRoot 'logs'
-New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-$log = Join-Path $logDir ('acnet-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + '.log')
+$log = New-IUKRunLog $PSScriptRoot 'acnet' $LogPath
 Write-Host "Engine: Anime4KCPP / ACNet`nModel: $Model`nScale: 2x`nProcessor: $Processor / Device: $Device`nLog: $log"
 $batchCount = $batches.Count
 Write-Host "Batch size: $BatchSize / Batches: $batchCount (one image worker per process)"
@@ -93,55 +93,36 @@ $batchNumber = 0
 foreach ($batch in $batches) {
     $batchNumber++
     $work = Join-Path $PSScriptRoot ('temp/acnet-job-' + [guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Force -Path $work | Out-Null
-    $process = $null
+    $workCreated = $false
     try {
+        Initialize-IUKJobDirectory $work
+        $workCreated = $true
         # ASCII relative paths work around the native image loader's Unicode limitation.
         for ($i = 0; $i -lt $batch.Files.Count; $i++) {
             Copy-Item -LiteralPath $batch.Files[$i].input -Destination (Join-Path $work $batch.StageInputs[$i])
         }
-        $psi = [Diagnostics.ProcessStartInfo]::new()
-        $psi.FileName = $backend
-        $psi.WorkingDirectory = $work
-        $psi.UseShellExecute = $false
-        $psi.CreateNoWindow = $true
-        $psi.RedirectStandardOutput = $true
-        $psi.RedirectStandardError = $true
-        # One image-processing worker avoids initializing a model for many parallel workers.
-        foreach ($arg in $batch.Arguments) { [void]$psi.ArgumentList.Add($arg) }
         $header = "Batch $batchNumber/${batchCount}: $($batch.Files.Count) images"
         Write-Host $header
-        $header | Add-Content -LiteralPath $log -Encoding utf8
+        Write-IUKRunLog $log 'anime4kcpp' $header
         for ($i = 0; $i -lt $batch.Files.Count; $i++) {
-            "$($batch.StageInputs[$i]) = $($batch.Files[$i].input) -> $($batch.Files[$i].output)" | Add-Content -LiteralPath $log -Encoding utf8
+            Write-IUKRunLog $log 'anime4kcpp' "$($batch.StageInputs[$i]) = $($batch.Files[$i].input) -> $($batch.Files[$i].output)"
         }
-        $process = [Diagnostics.Process]::Start($psi)
-        $stdout = $process.StandardOutput.ReadToEndAsync()
-        $stderr = $process.StandardError.ReadToEndAsync()
-        $process.WaitForExit()
-        $details = $stdout.GetAwaiter().GetResult() + $stderr.GetAwaiter().GetResult()
-        $details | Add-Content -LiteralPath $log -Encoding utf8
-        if ($details) { Write-Host $details.Trim() }
-        if ($process.ExitCode -ne 0) { throw "Anime4KCPP failed (exit $($process.ExitCode)). Log: $log" }
+        Invoke-IUKNativeImageTool $backend $work $batch.Arguments $log 'anime4kcpp'
         # Validate every output before replacing any previous result in this batch.
         for ($i = 0; $i -lt $batch.Files.Count; $i++) {
             $temporaryOutput = Join-Path $work $batch.StageOutputs[$i]
-            if (-not (Test-Path -LiteralPath $temporaryOutput) -or (Get-Item -LiteralPath $temporaryOutput).Length -eq 0) {
-                throw "Anime4KCPP produced no image for $($batch.Files[$i].input). Batch $batchNumber was not saved. Log: $log"
-            }
+            try { Assert-IUKEncodedImage $temporaryOutput }
+            catch { throw "Anime4KCPP output failed for $($batch.Files[$i].input). Batch $batchNumber was not saved. $_" }
         }
         for ($i = 0; $i -lt $batch.Files.Count; $i++) {
             $destination = $batch.Files[$i].output
-            [void][IO.Directory]::CreateDirectory((Split-Path -Parent $destination))
-            [IO.File]::Move((Join-Path $work $batch.StageOutputs[$i]), $destination, ($ExistingOutput -eq 'overwrite'))
+            Publish-IUKImageFile (Join-Path $work $batch.StageOutputs[$i]) $destination -NoClobber:($ExistingOutput -ne 'overwrite')
             Write-Host "Saved: $destination" -ForegroundColor Green
         }
+    } catch {
+        Write-IUKFailureLog $log 'anime4kcpp' $_.Exception.Message
+        throw "Anime4KCPP batch $batchNumber failed. Log: $log`n$($_.Exception.Message)"
     } finally {
-        if ($process) { if (-not $process.HasExited) { $process.Kill(); $process.WaitForExit() }; $process.Dispose() }
-        $resolved = [IO.Path]::GetFullPath($work)
-        $tempRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'temp')).TrimEnd('\') + '\'
-        if ($resolved.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -and (Split-Path -Leaf $resolved) -like 'acnet-job-*') {
-            Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction SilentlyContinue
-        }
+        if ($workCreated) { Remove-IUKJobDirectory $PSScriptRoot $work 'acnet-job' }
     }
 }

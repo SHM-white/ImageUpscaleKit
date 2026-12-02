@@ -401,10 +401,10 @@ function New-IUKComfyUIPanel {
         $c = $sender.Tag
         $logDir = Join-Path $c.Root 'logs'
         if ($c.LastLogFile -and (Test-Path -LiteralPath $c.LastLogFile)) {
-            Start-Process notepad.exe $c.LastLogFile
+            Start-Process -FilePath 'notepad.exe' -ArgumentList ('"{0}"' -f $c.LastLogFile)
         } else {
             New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-            Start-Process explorer.exe $logDir
+            Invoke-Item -LiteralPath $logDir
         }
     })
 

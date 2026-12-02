@@ -59,6 +59,142 @@ function Write-IUKDryRunPlan([string]$Engine, [string[]]$ConfigSources, [string]
     } | ConvertTo-Json -Depth 100
 }
 
+function New-IUKRunLog([string]$Root, [string]$Component, [string]$LogPath) {
+    $path = if ($LogPath) { Resolve-IUKFilePath $LogPath } else {
+        Join-Path $Root ('logs\{0}-{1:yyyyMMdd-HHmmss-fff}-{2}.log' -f $Component, [DateTime]::Now, [guid]::NewGuid().ToString('N').Substring(0, 8))
+    }
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+    return $path
+}
+
+function Write-IUKRunLog([string]$Path, [string]$Component, [string]$Message, [string]$Level = 'INFO') {
+    $stamp = [DateTimeOffset]::UtcNow.ToString('o')
+    $lines = foreach ($line in ($Message -split '\r\n|\n|\r')) {
+        if ($line.Length) { "[$stamp] [$Level] [$Component] $line" }
+    }
+    if ($lines) { [IO.File]::AppendAllLines($Path, [string[]]@($lines), [Text.UTF8Encoding]::new($false)) }
+}
+
+function Write-IUKFailureLog([string]$Path, [string]$Component, [string]$Message) {
+    try { Write-IUKRunLog $Path $Component $Message 'ERROR' }
+    catch { Write-Warning "Could not write log '$Path': $_" }
+}
+
+function Invoke-IUKNativeImageTool([string]$Executable, [string]$WorkingDirectory, [string[]]$Arguments, [string]$LogPath, [string]$Component) {
+    $psi = [Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $Executable
+    $psi.WorkingDirectory = $WorkingDirectory
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    foreach ($argument in $Arguments) { $psi.ArgumentList.Add($argument) }
+
+    $process = [Diagnostics.Process]::Start($psi)
+    try {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $process.WaitForExit()
+        $outText = $stdout.GetAwaiter().GetResult().Trim()
+        $errText = $stderr.GetAwaiter().GetResult().Trim()
+        if ($process.ExitCode -ne 0) {
+            $tail = ((@($outText, $errText) -join "`n") -split '\r\n|\n|\r' | Select-Object -Last 12) -join "`n"
+            Write-IUKFailureLog $LogPath $Component "Process exited with code $($process.ExitCode).`n$outText`n$errText"
+            throw "$Component exited with code $($process.ExitCode). Log: $LogPath`n$tail"
+        }
+        Write-IUKRunLog $LogPath $Component $outText 'STDOUT'
+        Write-IUKRunLog $LogPath $Component $errText 'STDERR'
+    } finally {
+        try {
+            if (-not $process.HasExited) {
+                $process.Kill($true)
+                if (-not $process.WaitForExit(5000)) { Write-Warning "$Component process did not exit (PID $($process.Id))." }
+            }
+        } catch {
+            Write-Warning "Could not stop $Component process: $_"
+        } finally {
+            $process.Dispose()
+        }
+    }
+}
+
+function Assert-IUKImageDestinations($Jobs, $Inputs) {
+    $inputPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($file in $Inputs) { [void]$inputPaths.Add($file.FullName) }
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($job in $Jobs) {
+        if ($inputPaths.Contains($job.output)) { throw "Output must not replace an input image: $($job.output)" }
+        if (-not $seen.Add($job.output)) { throw "Multiple inputs would write the same output: $($job.output)" }
+        if ([IO.Directory]::Exists($job.output)) { throw "Output is a directory: $($job.output)" }
+    }
+}
+
+function Assert-IUKEncodedImage([string]$Path) {
+    if (-not [IO.File]::Exists($Path)) { throw "Image output is missing: $Path" }
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        # Check container boundaries, including WebP on hosts where GDI+ cannot decode it.
+        $header = [byte[]]::new(12)
+        $valid = $false
+        if ($stream.Read($header, 0, 12) -eq 12) {
+            $headerHex = [Convert]::ToHexString($header)
+            if ($headerHex.StartsWith('89504E470D0A1A0A') -and $stream.Length -gt 45) {
+                [void]$stream.Seek(-12, [IO.SeekOrigin]::End)
+                $valid = $stream.Read($header, 0, 12) -eq 12 -and [Convert]::ToHexString($header) -eq '0000000049454E44AE426082'
+            } elseif ($headerHex.StartsWith('FFD8FF')) {
+                [void]$stream.Seek(-2, [IO.SeekOrigin]::End)
+                $valid = $stream.ReadByte() -eq 255 -and $stream.ReadByte() -eq 217
+            } elseif ($headerHex.StartsWith('52494646') -and $headerHex.EndsWith('57454250')) {
+                $valid = $stream.Length -ge 20 -and ([long][BitConverter]::ToUInt32($header, 4) + 8) -eq $stream.Length
+            }
+        }
+        if (-not $valid) { throw "Image output is invalid or incomplete (expected PNG, JPEG or WebP): $Path" }
+    } finally {
+        $stream.Dispose()
+    }
+}
+
+function Publish-IUKImageFile([string]$Source, [string]$Destination, [switch]$NoClobber) {
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Destination))
+    # Stage next to the destination so the final rename is on one volume.
+    $pending = Join-Path ([IO.Path]::GetDirectoryName($Destination)) ('.iuk-' + [guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [IO.File]::Copy($Source, $pending)
+        [IO.File]::Move($pending, $Destination, -not $NoClobber.IsPresent)
+    } finally {
+        try { [IO.File]::Delete($pending) }
+        catch { Write-Warning "Could not remove staged output '$pending': $_" }
+    }
+}
+
+function Initialize-IUKJobDirectory([string]$Path) {
+    $parent = [IO.Path]::GetDirectoryName($Path)
+    [void][IO.Directory]::CreateDirectory($parent)
+    if ([IO.File]::GetAttributes($parent) -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Temporary root must be a regular directory: $parent"
+    }
+    if (Test-Path -LiteralPath $Path) { throw "Temporary job path already exists: $Path" }
+    [void][IO.Directory]::CreateDirectory($Path)
+}
+
+function Remove-IUKJobDirectory([string]$Root, [string]$Path, [string]$Prefix) {
+    $parent = [IO.Path]::GetFullPath((Join-Path $Root 'temp'))
+    $fullPath = [IO.Path]::GetFullPath($Path)
+    if ([IO.Path]::GetDirectoryName($fullPath) -ne $parent -or
+        [IO.Path]::GetFileName($fullPath) -notmatch ('\A' + [regex]::Escape($Prefix) + '-[0-9a-f]{32}\z') -or
+        -not [IO.Directory]::Exists($fullPath)) { return }
+    try {
+        foreach ($candidate in $parent, $fullPath) {
+            if ([IO.File]::GetAttributes($candidate) -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Temporary directory is a reparse point: $candidate"
+            }
+        }
+        Remove-Item -LiteralPath $fullPath -Recurse -Force -ErrorAction Stop
+    } catch {
+        Write-Warning "Could not remove staging directory '$fullPath': $_"
+    }
+}
+
 function Normalize-IUKLocalConfig($Obj) {
     $def = Get-IUKDefaultLocalConfig
     if ($null -eq $Obj) { return $def }

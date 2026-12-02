@@ -11,6 +11,7 @@ param(
     [ValidateSet('png', 'jpg', 'webp')] [string]$Format = 'png',
     [switch]$Tta,
     [switch]$VerboseLog,
+    [string]$LogPath,
     [switch]$DryRun
 )
 
@@ -41,6 +42,13 @@ function Test-IUKRealCuganCombination([string]$M, [string]$S, [int]$N) {
 }
 
 Test-IUKRealCuganCombination -M $Model -S $Scale -N $NoiseLevel
+if ($Tile -ne 0 -and $Tile -lt 32) { throw 'Real-CUGAN -Tile must be 0 or at least 32.' }
+if ($Gpu -and $Gpu -ne 'auto' -and $Gpu -notmatch '\A[0-9]+(?:,[0-9]+)*\z') {
+    throw 'Real-CUGAN -Gpu must be auto or a comma-separated list of GPU indices.'
+}
+if ($Threads -and $Threads -notmatch '\A0*[1-9][0-9]*:0*[1-9][0-9]*(?:,0*[1-9][0-9]*)*:0*[1-9][0-9]*\z') {
+    throw 'Real-CUGAN -Threads uses load:process:save counts, such as 1:2:2.'
+}
 
 $modelDir = Join-Path $rcDir $Model
 $supportedExts = @('.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.tiff')
@@ -86,6 +94,7 @@ $jobs = @(foreach ($file in $inputs.Files) {
         stageInput = $stageInName; stageOutput = $stageOutName; convertToPng = $convert
     }
 })
+Assert-IUKImageDestinations $jobs $inputs.Files
 $backendExists = Test-Path -LiteralPath $exe -PathType Leaf
 $modelExists = Test-Path -LiteralPath $modelDir -PathType Container
 if ($DryRun) {
@@ -97,27 +106,24 @@ if ($DryRun) {
 }
 if (-not $backendExists) { throw "Real-CUGAN is not installed ($exe). Run Setup.cmd -Engine realcugan." }
 if (-not $modelExists) { throw "Real-CUGAN model pack not found: $modelDir" }
-$outputDir = if ($isDirOutput) { $OutputPath } else { Split-Path -Parent $OutputPath }
-[void][IO.Directory]::CreateDirectory($outputDir)
-
-$logDir = Join-Path $root 'logs'
-New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-$logFile = Join-Path $logDir ('realcugan-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + '.log')
+$logFile = New-IUKRunLog $root 'realcugan' $LogPath
 
 Write-Host "Engine: Real-CUGAN NCNN Vulkan"
 Write-Host "Model : $Model | Scale: x$Scale | Noise: $NoiseLevel | SyncGap: $SyncGap"
 Write-Host "Log   : $logFile"
 
-Add-Type -AssemblyName System.Drawing
-
-New-Item -ItemType Directory -Force -Path $work | Out-Null
-
+$workCreated = $false
+$job = $null
 try {
+    if ($jobs.convertToPng -contains $true) { Add-Type -AssemblyName System.Drawing }
+    Initialize-IUKJobDirectory $work
+    $workCreated = $true
     foreach ($job in $jobs) {
         $dest = $job.output
         $stageIn = Join-Path $work $job.stageInput
         $stageOut = Join-Path $work $job.stageOutput
 
+        Write-IUKRunLog $logFile 'realcugan' "Processing: $($job.input) -> $dest"
         if (-not $job.convertToPng) {
             Copy-Item -LiteralPath $job.input -Destination $stageIn -Force
         } else {
@@ -125,39 +131,17 @@ try {
             try { $img.Save($stageIn, [System.Drawing.Imaging.ImageFormat]::Png) } finally { $img.Dispose() }
         }
 
-        "Processing: $($job.input) -> $dest" | Add-Content -LiteralPath $logFile -Encoding utf8
-        $psi = [Diagnostics.ProcessStartInfo]::new()
-        $psi.FileName = $exe
-        $psi.WorkingDirectory = $rcDir
-        $psi.UseShellExecute = $false
-        $psi.CreateNoWindow = $true
-        $psi.RedirectStandardOutput = $true
-        $psi.RedirectStandardError = $true
-        foreach ($a in $job.arguments) { [void]$psi.ArgumentList.Add($a) }
-
-        $proc = [Diagnostics.Process]::Start($psi)
-        try {
-            $outTask = $proc.StandardOutput.ReadToEndAsync()
-            $errTask = $proc.StandardError.ReadToEndAsync()
-            $proc.WaitForExit()
-            $details = ($outTask.GetAwaiter().GetResult() + "`n" + $errTask.GetAwaiter().GetResult()).Trim()
-            if ($details) { $details | Add-Content -LiteralPath $logFile -Encoding utf8 }
-            if ($proc.ExitCode -ne 0) {
-                throw "Real-CUGAN failed (exit $($proc.ExitCode)) for $($job.input). Log: $logFile`n$details"
-            }
-        } finally { $proc.Dispose() }
-        if (-not (Test-Path -LiteralPath $stageOut -PathType Leaf) -or (Get-Item -LiteralPath $stageOut).Length -eq 0) {
-            throw "Real-CUGAN produced no output for $($job.input). Log: $logFile"
-        }
-
-        [IO.File]::Move($stageOut, $dest, $true)
-        Remove-Item -LiteralPath $stageIn -Force -ErrorAction SilentlyContinue
+        Invoke-IUKNativeImageTool $exe $rcDir $job.arguments $logFile 'realcugan'
+        Assert-IUKEncodedImage $stageOut
+        Publish-IUKImageFile $stageOut $dest
+        [IO.File]::Delete($stageIn)
+        [IO.File]::Delete($stageOut)
         Write-Host "Saved: $dest" -ForegroundColor Green
     }
+} catch {
+    $inputDescription = if ($job) { $job.input } else { $inputItem.FullName }
+    Write-IUKFailureLog $logFile 'realcugan' $_.Exception.Message
+    throw "Real-CUGAN failed for '$inputDescription'. Log: $logFile`n$($_.Exception.Message)"
 } finally {
-    $resolvedWork = [IO.Path]::GetFullPath($work)
-    $tempRoot = [IO.Path]::GetFullPath((Join-Path $root 'temp')).TrimEnd('\') + '\'
-    if ($resolvedWork.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -and (Split-Path -Leaf $resolvedWork) -like 'realcugan-job-*') {
-        Remove-Item -LiteralPath $resolvedWork -Recurse -Force -ErrorAction SilentlyContinue
-    }
+    if ($workCreated) { Remove-IUKJobDirectory $root $work 'realcugan-job' }
 }

@@ -8,6 +8,7 @@ param(
     [string]$Effect,
     [string]$Preset,
     [string]$TargetScale,
+    [string]$LogPath,
     [switch]$DryRun
 )
 
@@ -141,6 +142,7 @@ $jobs = @(foreach ($file in $inputs.Files) {
         windowTitle = 'IUK_ImageHost_' + [guid]::NewGuid().ToString('N')
     }
 })
+Assert-IUKImageDestinations $jobs $inputs.Files
 
 $backendExists = Test-Path -LiteralPath $MagpieExe -PathType Leaf
 $effectsAvailable = Test-Path -LiteralPath $EffectsDir -PathType Container
@@ -333,13 +335,90 @@ function Set-CaptureForeground([IntPtr]$Window, [int]$DelayMs) {
 function Stop-CaptureProcess([Diagnostics.Process]$Process) {
     if (-not $Process) { return $true }
     try {
-        if (-not $Process.HasExited) { $Process.Kill() }
+        if (-not $Process.HasExited) { $Process.Kill($true) }
         return $Process.WaitForExit(5000)
     } catch {
-        if ($Process.HasExited) { return $true }
         Write-Warning "Could not stop capture process $($Process.Id): $_"
         return $false
     } finally { $Process.Dispose() }
+}
+
+function Get-MagpieProcessIdentity([Diagnostics.Process]$Process) {
+    return @{ pid = $Process.Id; startTicks = $Process.StartTime.ToUniversalTime().Ticks }
+}
+
+function Save-MagpieJobOwner([string]$Directory, $Owner) {
+    $pending = Join-Path $Directory 'owner.json.pending'
+    [IO.File]::WriteAllText($pending, ($Owner | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
+    [IO.File]::Move($pending, (Join-Path $Directory 'owner.json'), $true)
+}
+
+function Test-MagpieProcessGone($Identity) {
+    if (-not $Identity -or [int]$Identity.pid -le 0 -or [long]$Identity.startTicks -le 0) { return $false }
+    try { $process = [Diagnostics.Process]::GetProcessById([int]$Identity.pid) }
+    catch [ArgumentException] { return $true }
+    try {
+        return $process.HasExited -or $process.StartTime.ToUniversalTime().Ticks -ne [long]$Identity.startTicks
+    } finally {
+        $process.Dispose()
+    }
+}
+
+function Test-MagpieJobTree([string]$Directory) {
+    $pending = [Collections.Generic.Stack[string]]::new()
+    $pending.Push($Directory)
+    while ($pending.Count) {
+        $path = $pending.Pop()
+        $attributes = [IO.File]::GetAttributes($path)
+        if ($attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+        if ($attributes -band [IO.FileAttributes]::Directory) {
+            foreach ($child in [IO.Directory]::EnumerateFileSystemEntries($path)) { $pending.Push($child) }
+        }
+    }
+    return $true
+}
+
+function Test-MagpieRuntimeHasChild([string]$Directory) {
+    foreach ($name in 'Magpie','Magpie.TouchHelper','TouchHelper') {
+        $processes = [Diagnostics.Process]::GetProcessesByName($name)
+        try {
+            foreach ($process in $processes) {
+                if ($process.HasExited) { continue }
+                $exePath = $process.MainModule.FileName
+                if (-not $exePath -and -not $process.HasExited) { throw "Cannot determine the executable path of PID $($process.Id)." }
+                if ($exePath -eq (Join-Path $Directory "$name.exe")) { return $true }
+            }
+        } finally {
+            foreach ($process in $processes) { $process.Dispose() }
+        }
+    }
+    return $false
+}
+
+function Remove-StaleMagpieJobs([string]$TempRoot, [string]$LogFile) {
+    $cutoff = [DateTime]::UtcNow.AddMinutes(-10)
+    foreach ($candidate in Get-ChildItem -LiteralPath $TempRoot -Directory -Filter 'magpie-job-*' -Force) {
+        if ($candidate.Name -notmatch '\Amagpie-job-[0-9a-f]{32}\z' -or
+            ($candidate.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        try {
+            $marker = Get-Item -LiteralPath (Join-Path $candidate.FullName 'owner.json') -ErrorAction SilentlyContinue
+            if (-not $marker -or $marker.PSIsContainer -or $marker.LastWriteTimeUtc -gt $cutoff -or
+                ($marker.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+            $owner = Get-Content -LiteralPath $marker.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($owner.version -ne 1 -or $owner.job -cne $candidate.Name -or
+                $owner.launching -isnot [bool] -or $owner.launching -or -not (Test-MagpieProcessGone $owner.bridge)) { continue }
+            if ($owner.magpie -and -not (Test-MagpieProcessGone $owner.magpie)) { continue }
+            if ($owner.imageHost -and -not (Test-MagpieProcessGone $owner.imageHost)) { continue }
+            if (Test-MagpieRuntimeHasChild $candidate.FullName) { continue }
+            if (-not (Test-MagpieJobTree $candidate.FullName)) { continue }
+            Remove-IUKJobDirectory $Root $candidate.FullName 'magpie-job'
+            if (-not [IO.Directory]::Exists($candidate.FullName)) {
+                Write-IUKRunLog $LogFile 'magpie' "Reclaimed stale job: $($candidate.FullName)"
+            }
+        } catch {
+            Write-Warning "Could not verify or reclaim Magpie job '$($candidate.FullName)': $_"
+        }
+    }
 }
 
 $tempRoot = [IO.Path]::GetFullPath((Join-Path $Root 'temp'))
@@ -349,6 +428,8 @@ $shotDir = Join-Path $runtimeDir 'screenshots'
 $magpieProcess = $null
 $hasLock = $false
 $runtimeCreated = $false
+$hostStopped = $true
+$logFile = New-IUKRunLog $Root 'magpie' $LogPath
 $mutex = [Threading.Mutex]::new($false, 'Local\ImageUpscaleKit.MagpieCapture')
 try {
     # Magpie's singleton and shortcuts are shared by all captures in the Windows session.
@@ -360,8 +441,16 @@ try {
     if ([IO.File]::GetAttributes($tempRoot) -band [IO.FileAttributes]::ReparsePoint) {
         throw "Magpie temporary root must be a regular directory: $tempRoot"
     }
-    [void][IO.Directory]::CreateDirectory($runtimeDir)
+    Remove-StaleMagpieJobs $tempRoot $logFile
+    Initialize-IUKJobDirectory $runtimeDir
     $runtimeCreated = $true
+    $bridge = [Diagnostics.Process]::GetCurrentProcess()
+    try {
+        $sessionId = $bridge.SessionId
+        $owner = @{ version = 1; job = (Split-Path -Leaf $runtimeDir); bridge = (Get-MagpieProcessIdentity $bridge); launching = $false; magpie = $null; imageHost = $null }
+    } finally { $bridge.Dispose() }
+    Save-MagpieJobOwner $runtimeDir $owner
+    Write-IUKRunLog $logFile 'magpie' "Capture job: $runtimeDir | $selectionLabel | Magpie $magpieVersion"
     Copy-IUKMagpieAssetTree $MagpieExe $runtimeExe
     Copy-IUKMagpieAssetTree $EffectsDir (Join-Path $runtimeDir 'effects')
     $sourceDir = Split-Path -Parent $MagpieExe
@@ -383,9 +472,6 @@ try {
     [void][IO.Directory]::CreateDirectory($shotDir)
     $magpieConfig | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath (Join-Path $runtimeConfigDir 'config.json') -Encoding utf8NoBOM
 
-    $session = [Diagnostics.Process]::GetCurrentProcess()
-    try { $sessionId = $session.SessionId }
-    finally { $session.Dispose() }
     $existing = [Diagnostics.Process]::GetProcessesByName('Magpie')
     try {
         foreach ($process in $existing) {
@@ -397,7 +483,13 @@ try {
         foreach ($process in $existing) { $process.Dispose() }
     }
 
-    $magpieProcess = Start-Process -FilePath $runtimeExe -WorkingDirectory $runtimeDir -ArgumentList $magpieArgs -WindowStyle Hidden -PassThru
+    $owner.launching = $true
+    Save-MagpieJobOwner $runtimeDir $owner
+    $magpieProcess = Start-Process -FilePath $runtimeExe -WorkingDirectory $runtimeDir -ArgumentList $magpieArgs -WindowStyle Hidden -PassThru -ErrorAction Stop
+    if ($magpieProcess.HasExited) { throw "Magpie exited during startup (code $($magpieProcess.ExitCode))." }
+    $owner.magpie = Get-MagpieProcessIdentity $magpieProcess
+    $owner.launching = $false
+    Save-MagpieJobOwner $runtimeDir $owner
     Start-Sleep -Milliseconds ([int]$mag.startup_wait_ms)
     if ($magpieProcess.HasExited) { throw "Magpie exited during startup (code $($magpieProcess.ExitCode))." }
     Write-Host "Capture: Alt+Shift+S (Magpie $magpieVersion)"
@@ -407,12 +499,20 @@ try {
         $index++
         $fileName = [IO.Path]::GetFileName($job.input)
         Write-Host "[$index/$($jobs.Count)] MagpieFX: $fileName"
+        Write-IUKRunLog $logFile 'magpie' "Processing: $($job.input) -> $($job.output)"
 
         $imageHostProcess = $null
         try {
+            $owner.launching = $true
+            Save-MagpieJobOwner $runtimeDir $owner
             $imageHostProcess = Start-PwshChild @('-NoProfile','-STA','-File',$HostScript,'-ImagePath',$job.input,'-WindowTitle',$job.windowTitle)
             $hostOutputTask = $imageHostProcess.StandardOutput.ReadToEndAsync()
             $hostErrorTask = $imageHostProcess.StandardError.ReadToEndAsync()
+            if (-not $imageHostProcess.HasExited) {
+                $owner.imageHost = Get-MagpieProcessIdentity $imageHostProcess
+            }
+            $owner.launching = $false
+            Save-MagpieJobOwner $runtimeDir $owner
             $src = Wait-Window '' $job.windowTitle 15000 $imageHostProcess
             if ($src -eq [IntPtr]::Zero) {
                 if ($imageHostProcess.HasExited) {
@@ -432,15 +532,16 @@ try {
             [IUKWin32]::Hotkey([byte][char]'S')
             $shot = Wait-IUKMagpieScreenshot $shotDir $job.windowTitle ([int]$mag.screenshot_wait_ms)
 
-            [void][IO.Directory]::CreateDirectory((Split-Path -Parent $job.output))
-            [IO.File]::Move($shot.FullName, $job.output, $true)
+            if ($magpieProcess.HasExited) { throw "Magpie exited during capture (code $($magpieProcess.ExitCode))." }
+            Publish-IUKImageFile $shot.FullName $job.output
             Write-Host "  -> $($job.output)" -ForegroundColor Green
             if ([IUKWin32]::IsWindow($scaleWindow)) { [IUKWin32]::Hotkey([byte][char]'Q') }
         } finally {
-            if (-not (Stop-CaptureProcess $imageHostProcess)) {
-                throw "ImageHost did not exit for $fileName."
-            }
+            $hostStopped = Stop-CaptureProcess $imageHostProcess
         }
+        if (-not $hostStopped) { throw "ImageHost did not exit for $fileName." }
+        $owner.imageHost = $null
+        Save-MagpieJobOwner $runtimeDir $owner
 
         # Closing the source should also close its scaling window before the next image starts.
         $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -450,21 +551,27 @@ try {
         if ([IUKWin32]::IsWindow($scaleWindow)) { throw 'Magpie did not release the scaling window after ImageHost exited.' }
     }
 } catch {
+    $message = $_.Exception.Message
     if ($magpieProcess) {
+        if ($magpieProcess.HasExited) { $message += "`nMagpie exit code: $($magpieProcess.ExitCode)" }
         $log = Join-Path $runtimeDir 'logs\magpie.log'
         if (Test-Path -LiteralPath $log -PathType Leaf) {
             $logTail = Get-Content -LiteralPath $log -Encoding UTF8 -Tail 12 -ErrorAction SilentlyContinue
-            if ($logTail) { Write-Warning ($logTail -join "`n") }
+            if ($logTail) { $message += "`n" + ($logTail -join "`n") }
         }
     }
-    throw
+    Write-IUKFailureLog $logFile 'magpie' $message
+    throw "Magpie capture failed. Log: $logFile`n$message"
 } finally {
     try {
         $stopped = Stop-CaptureProcess $magpieProcess
         if ($runtimeCreated) {
-            if ($stopped -and $runtimeDir.StartsWith($tempRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
-                try { Remove-Item -LiteralPath $runtimeDir -Recurse -Force -ErrorAction Stop }
-                catch { Write-Warning "Magpie runtime could not be cleaned up: $runtimeDir. $_" }
+            if ($stopped -and $hostStopped) {
+                try {
+                    if (Test-MagpieRuntimeHasChild $runtimeDir) { throw 'A process still uses the job directory.' }
+                    if (-not (Test-MagpieJobTree $runtimeDir)) { throw 'Job contains a reparse point.' }
+                    Remove-IUKJobDirectory $Root $runtimeDir 'magpie-job'
+                } catch { Write-Warning "Magpie runtime could not be cleaned up: $runtimeDir. $_" }
             } else {
                 Write-Warning "Magpie runtime could not be cleaned up: $runtimeDir"
             }

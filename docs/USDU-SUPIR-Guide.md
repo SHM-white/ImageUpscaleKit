@@ -40,7 +40,7 @@
 - ImageUpscaleKit **不破坏**其他原生 ComfyUI 工作流（如 `spandrel` SwinIR/HAT 与 USDU）来强行给 SUPIR 打补丁：
   - 若在 XPU 上触发 CUDA 依赖报错，工具会明确提示 `CudaNodeIncompatible`。
   - 如需稳定运行 SUPIR，建议通过 `config.local.json` 配置一台 NVIDIA CUDA ComfyUI 实例，或在同一台配备 NVIDIA 显卡的设备上直接切换实例执行。
-- 可通过 `-ComfyParams` 覆盖任何映射参数，例如：
+- 可通过 `-ComfyParamsJson` 覆盖映射参数：
   ```powershell
-  .\Upscale.ps1 -Engine comfyui -InputPath .\input\test.png -ComfyPreset usdu_fidelity -ComfyParams @{ denoise = 0.25; checkpoint = 'your_model.safetensors'; upscale_model = '4x-UltraSharp.pth' }
+    .\Upscale.ps1 -Engine comfyui -InputPath '.\input\插画 01.png' -ComfyPreset usdu_fidelity -ComfyParamsJson '{"denoise":0.25,"checkpoint":"your_model.safetensors","upscale_model":"4x-UltraSharp.pth"}'
   ```
