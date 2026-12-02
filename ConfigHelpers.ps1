@@ -62,8 +62,10 @@ function Write-IUKDryRunPlan([string]$Engine, [string[]]$ConfigSources, [string]
 function Normalize-IUKLocalConfig($Obj) {
     $def = Get-IUKDefaultLocalConfig
     if ($null -eq $Obj) { return $def }
-    if (-not $Obj.PSObject.Properties['instances'] -or @($Obj.instances).Count -eq 0) {
-        return $def
+    if ($Obj.ui.output_dir -is [string]) {
+        $def | Add-Member -NotePropertyName ui -NotePropertyValue ([pscustomobject]@{
+            output_dir = $Obj.ui.output_dir
+        })
     }
     $clean = [System.Collections.Generic.List[object]]::new()
     foreach ($inst in @($Obj.instances)) {
@@ -80,12 +82,13 @@ function Normalize-IUKLocalConfig($Obj) {
             auto_connect = [bool]$inst.auto_connect
         })
     }
-    if ($clean.Count -eq 0) { return $def }
-    $active = if ($Obj.active_instance) { [string]$Obj.active_instance } else { [string]$clean[0].name }
-    return [pscustomobject]@{
-        active_instance = $active
-        instances = @($clean)
+    if ($clean.Count -gt 0) {
+        $def.instances = $clean.ToArray()
+        $def.active_instance = if ($Obj.active_instance -in $def.instances.name) {
+            [string]$Obj.active_instance
+        } else { $clean[0].name }
     }
+    return $def
 }
 
 function Get-IUKConfig {
@@ -96,18 +99,22 @@ function Get-IUKConfig {
     if (-not (Test-Path -LiteralPath $sharedPath -PathType Leaf)) {
         throw "Shared config not found: $sharedPath"
     }
-    $shared = Get-Content -LiteralPath $sharedPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $shared = Get-Content -LiteralPath $sharedPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -NoEnumerate -ErrorAction Stop
+    if ($shared -isnot [pscustomobject]) { throw 'config.json must contain a JSON object.' }
 
     $localPath = Join-Path $Root 'config.local.json'
     $localExists = Test-Path -LiteralPath $localPath -PathType Leaf
     $local = $null
+    $localReadError = $false
     $localSource = 'Built-in ComfyUI instance defaults'
     if ($localExists) {
         try {
-            $rawLocal = Get-Content -LiteralPath $localPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $rawLocal = Get-Content -LiteralPath $localPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -NoEnumerate -ErrorAction Stop
+            if ($rawLocal -isnot [pscustomobject]) { throw 'config.local.json must contain a JSON object.' }
             $local = Normalize-IUKLocalConfig $rawLocal
             $localSource = $localPath
         } catch {
+            $localReadError = $true
             $local = Get-IUKDefaultLocalConfig
         }
     } else {
@@ -120,7 +127,51 @@ function Get-IUKConfig {
         SharedPath = $sharedPath
         LocalPath = $localPath
         LocalExists = $localExists
+        LocalReadError = $localReadError
         LocalSource = $localSource
+    }
+}
+
+$Script:IUKLocalOnlyConfigKeys = @(
+    'local_comfyui', 'comfyui_local_dir', 'instances', 'active_instance', 'install_dir',
+    'api_url', 'python_path', 'startup_script', 'startup_args', 'gpu_hint', 'auto_connect'
+)
+
+function Test-IUKMachinePath([string]$Value) {
+    return $Value -match '(?i)(?<![\w/\\])[a-z]:[/\\]|(?<!:)\\\\[^\\/\s]+[/\\]|^\s*[/\\]|\bfile:/'
+}
+
+function Find-IUKSharedConfigLeaks($Value, [string]$Field = '$') {
+    if ($Value -is [System.Collections.IDictionary]) {
+        foreach ($entry in $Value.GetEnumerator()) {
+            $key = $entry.Key
+            $child = "$Field.$key"
+            if (Test-IUKMachinePath $key) {
+                [pscustomobject]@{ Field = $Field; Code = 'absolute_path'; Message = 'An object key contains a machine-specific path.' }
+            } elseif ($key -in $Script:IUKLocalOnlyConfigKeys) {
+                [pscustomobject]@{ Field = $child; Code = 'local_only_key'; Message = 'Store machine-specific settings in config.local.json.' }
+            } else {
+                Find-IUKSharedConfigLeaks $entry.Value $child
+            }
+        }
+    } elseif ($Value -is [array]) {
+        for ($i = 0; $i -lt $Value.Count; $i++) {
+            Find-IUKSharedConfigLeaks $Value[$i] "$Field[$i]"
+        }
+    } elseif ($Value -is [string] -and (Test-IUKMachinePath $Value)) {
+        [pscustomobject]@{ Field = $Field; Code = 'absolute_path'; Message = 'Use a repository-relative path in shared config.' }
+    }
+}
+
+function Write-IUKConfigFile([string]$Root, [string]$Name, [string]$JsonText) {
+    $directory = (Resolve-Path -LiteralPath $Root -ErrorAction Stop).ProviderPath
+    $destination = Join-Path $directory $Name
+    $tempFile = Join-Path $directory ('.' + $Name + '.' + [guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [IO.File]::WriteAllText($tempFile, $JsonText + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+        [IO.File]::Move($tempFile, $destination, $true)
+    } finally {
+        [IO.File]::Delete($tempFile)
     }
 }
 
@@ -129,15 +180,17 @@ function Save-IUKSharedConfig {
         [Parameter(Mandatory = $true)] $SharedCfg,
         [string]$Root = $PSScriptRoot
     )
-    # Strip any accidental local instance paths so shared config stays portable across PCs.
-    $clone = ($SharedCfg | ConvertTo-Json -Depth 12) | ConvertFrom-Json
-    foreach ($forbidden in @('local_comfyui', 'comfyui_local_dir', 'instances')) {
-        if ($clone.PSObject.Properties[$forbidden]) {
-            $clone.PSObject.Properties.Remove($forbidden)
-        }
+    $clone = ConvertFrom-Json -InputObject (ConvertTo-Json -InputObject $SharedCfg -Depth 100 -WarningAction Stop) -AsHashtable -NoEnumerate -ErrorAction Stop
+    if ($clone -isnot [System.Collections.IDictionary]) { throw 'Shared config must be a JSON object.' }
+    foreach ($key in $Script:IUKLocalOnlyConfigKeys) {
+        if ($clone.Contains($key)) { [void]$clone.Remove($key) }
     }
-    $sharedPath = Join-Path $Root 'config.json'
-    $clone | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $sharedPath -Encoding utf8NoBOM
+    $leaks = @(Find-IUKSharedConfigLeaks $clone)
+    if ($leaks.Count) {
+        $details = $leaks | ForEach-Object { "$($_.Field) - $($_.Message)" }
+        throw ("Unsafe shared config:`n" + ($details -join "`n"))
+    }
+    Write-IUKConfigFile $Root 'config.json' (ConvertTo-Json -InputObject $clone -Depth 100)
 }
 
 function Save-IUKLocalConfig {
@@ -146,8 +199,7 @@ function Save-IUKLocalConfig {
         [string]$Root = $PSScriptRoot
     )
     $norm = Normalize-IUKLocalConfig $LocalCfg
-    $localPath = Join-Path $Root 'config.local.json'
-    $norm | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $localPath -Encoding utf8NoBOM
+    Write-IUKConfigFile $Root 'config.local.json' (ConvertTo-Json -InputObject $norm -Depth 12)
     return $norm
 }
 
@@ -181,9 +233,7 @@ function Set-IUKComfyInstance {
         }
     }
     if (-not $replaced) { [void]$list.Add($Instance) }
-    $active = if ($SetActive) { [string]$Instance.name } else { [string]$norm.active_instance }
-    return Normalize-IUKLocalConfig ([pscustomobject]@{
-        active_instance = $active
-        instances = @($list)
-    })
+    if ($SetActive) { $norm.active_instance = [string]$Instance.name }
+    $norm.instances = $list.ToArray()
+    return Normalize-IUKLocalConfig $norm
 }

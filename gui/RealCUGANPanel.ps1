@@ -1,4 +1,4 @@
-﻿function New-IUKRealCUGANPanel {
+function New-IUKRealCUGANPanel {
     param(
         [Parameter(Mandatory = $true)] [string]$Root
     )
@@ -40,12 +40,14 @@
     }
 
     $getOptions = {
+        $tile = 0
+        [void][int]::TryParse($ctx.TxtTile.Text, [ref]$tile)
         return @{
             RealCuganModel = $ctx.CmbModel.Text
             RealCuganScale = $ctx.CmbScale.Text
             RealCuganNoiseLevel = [int]$ctx.CmbNoise.Text
             RealCuganSyncGap = 3
-            RealCuganTile = if ($ctx.TxtTile.Text -match '^\d+$') { [int]$ctx.TxtTile.Text } else { 0 }
+            RealCuganTile = [Math]::Max(0, $tile)
             RealCuganGpu = $ctx.TxtGpu.Text.Trim()
             RealCuganTta = $ctx.ChkTta.Checked
         }

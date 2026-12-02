@@ -78,6 +78,8 @@ pwsh -NoProfile -File .\Upscale.ps1 -Engine anime4kcpp -InputPath .\input -Model
 
 给 `Upscale.ps1` 加 `-DryRun` 可读取配置、枚举已有输入并以 JSON 输出计划。计划列出每张图的预计输出、原生命令的参数数组或 ComfyUI 的工作流映射。预览期间只读本地信息，后端程序、ImageHost 和 ComfyUI 请求均留到实际运行。缺少输入时会提示路径不存在。Magpie 若尚未安装 effects，预览会标记需要延后解析的效果族和自动倍率。
 
+GUI 中导入图片后，点击右侧「预览离线命令」可在左侧状态区查看并复制带 `-DryRun` 的命令。预览取选中的队列项（未选中时取第一项），使用当前控件的参数和队列的命名规则。需要查看完整 JSON 计划时，可在 PowerShell 7 中手动运行该命令。未显式传入的参数沿用磁盘上的配置。
+
 ```powershell
 pwsh -NoProfile -File .\Upscale.ps1 -DryRun -Engine ncnn -InputPath ".\样图\示例 01.png"
 pwsh -NoProfile -File .\Upscale.ps1 -DryRun -Engine anime4kcpp -InputPath ".\样图" -AcBatchSize 8 -ExistingOutput rename
@@ -87,6 +89,19 @@ pwsh -NoProfile -File .\Upscale.ps1 -DryRun -Engine comfyui -InputPath ".\样图
 ```
 
 `-AcProcessor`、`-AcDevice`、`-AcBatchSize` 和 `-ExistingOutput` 仅用于 Anime4KCPP。`-NoiseLevel` 和 `-SyncGap` 仅用于 Real-CUGAN。`-Tile`、`-Gpu`、`-Threads`、`-Format`、`-Tta`、`-NoTta` 和 `-VerboseLog` 适用于两个 NCNN Vulkan 后端。Magpie 使用 `-Magpie*`，ComfyUI 使用 `-Comfy*`；如需指定 ComfyUI 模型或倍率，请使用工作流映射接受的参数。
+
+### 离线配置校验
+
+```powershell
+pwsh -NoProfile -File .\Validate-KitConfig.ps1
+pwsh -NoProfile -File .\Validate-KitConfig.ps1 -Json -Strict
+```
+
+校验器读取共享配置、本机配置（缺失时读取示例）、版本清单、Magpie 模式、ComfyUI 预设及其模板和映射。报告标明文件、字段、严重级别和问题代码。工作流映射须指向模板中实际存在的节点和输入。按目录扫描时，`foo.map.json` 对应同目录的 `foo.json`。检查只依赖仓库 JSON，后端安装、权重和 ComfyUI 服务可用性由实际运行确认。
+
+退出码 `0` 表示通过，`1` 表示存在错误，`2` 表示 `-Strict` 下只有警告。JSON 报告包含 `valid`、`strict`、`errorCount`、`warningCount`、`filesChecked` 和 `issues`。
+
+共享 `config.json` 中的路径应相对于仓库。ComfyUI 实例和自定义输出目录保存在 Git 忽略的 `config.local.json` 中。GUI 优先读取本机的 `ui.output_dir`，并在保存设置时迁移共享配置中遗留的输出目录。对于共享配置里的其他绝对路径，保存时会指出具体字段，便于手动改为相对路径。
 
 ---
 

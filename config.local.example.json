@@ -1,5 +1,8 @@
 {
   "active_instance": "local-xpu-b580",
+  "ui": {
+    "output_dir": ""
+  },
   "instances": [
     {
       "name": "local-xpu-b580",

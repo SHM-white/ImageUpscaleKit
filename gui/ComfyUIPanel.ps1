@@ -1,4 +1,4 @@
-﻿$_iukPanelRoot = Split-Path -Parent $PSScriptRoot
+$_iukPanelRoot = Split-Path -Parent $PSScriptRoot
 if (-not (Get-Command 'Get-IUKConfig' -ErrorAction SilentlyContinue)) {
     . (Join-Path $_iukPanelRoot 'ConfigHelpers.ps1')
 }
@@ -291,7 +291,11 @@ function New-IUKComfyUIPanel {
     $ctx.SaveInstance = {
         param($c, [switch]$InstallOnly)
         $name = if ($c.CmbInst.Text) { $c.CmbInst.Text } else { 'default' }
-        $localCfg = (Get-IUKConfig -Root $c.Root).Local
+        $config = Get-IUKConfig -Root $c.Root
+        if ($config.LocalReadError) {
+            throw '无法读取 config.local.json。请先修复该文件，再保存实例。'
+        }
+        $localCfg = $config.Local
         $inst = Get-IUKActiveComfyInstance -LocalCfg $localCfg -InstanceName $name
         $inst.name = $name
         $inst.install_dir = $c.TxtDir.Text.Trim()

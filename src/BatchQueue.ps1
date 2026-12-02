@@ -1,4 +1,4 @@
-﻿function Initialize-IUKAsyncRunnerTypes {
+function Initialize-IUKAsyncRunnerTypes {
     if ('ImageUpscaleKit.Execution.IukAsyncProcessRunner' -as [type]) {
         return
     }
@@ -100,15 +100,15 @@ function Resolve-IUKItemOutputPath {
     }
     $ext = if ($Engine -in @('anime4kcpp', 'magpie', 'comfyui')) { 'png' } elseif ($Format) { $Format.TrimStart('.').ToLowerInvariant() } else { 'png' }
 
-    $candidate = Join-Path $targetDir ($baseName + $effSuffix + '.' + $ext)
+    $candidate = [IO.Path]::Combine($targetDir, $baseName + $effSuffix + '.' + $ext)
     if ($candidate -eq $fullInput) {
-        $candidate = Join-Path $targetDir ($baseName + '_out.' + $ext)
+        $candidate = [IO.Path]::Combine($targetDir, $baseName + '_out.' + $ext)
     }
 
     if ($ExistingPolicy -eq 'rename') {
         $n = 1
         while ((Test-Path -LiteralPath $candidate) -or ($UsedPaths -and $UsedPaths.ContainsKey($candidate))) {
-            $candidate = Join-Path $targetDir ('{0}{1}_{2}.{3}' -f $baseName, $effSuffix, $n, $ext)
+            $candidate = [IO.Path]::Combine($targetDir, ('{0}{1}_{2}.{3}' -f $baseName, $effSuffix, $n, $ext))
             $n++
         }
     }
@@ -122,71 +122,74 @@ function Build-IUKUpscaleArguments {
     param(
         [Parameter(Mandatory = $true)] [string]$UpscaleScriptPath,
         [Parameter(Mandatory = $true)] $Item,
-        [Parameter(Mandatory = $true)] [hashtable]$Options
+        [Parameter(Mandatory = $true)] [hashtable]$Options,
+        [switch]$DryRun
     )
     $engine = [string]$Options.Engine
-    $args = [System.Collections.Generic.List[string]]::new()
-    [void]$args.Add('-NoProfile')
-    [void]$args.Add('-File')
-    [void]$args.Add($UpscaleScriptPath)
-    [void]$args.Add('-InputPath')
-    [void]$args.Add([string]$Item.InputPath)
-    [void]$args.Add('-Engine')
-    [void]$args.Add($engine)
+    $arguments = [System.Collections.Generic.List[string]]::new()
+    [void]$arguments.Add('-NoProfile')
+    [void]$arguments.Add('-File')
+    [void]$arguments.Add($UpscaleScriptPath)
+    [void]$arguments.Add('-InputPath')
+    [void]$arguments.Add([string]$Item.InputPath)
+    [void]$arguments.Add('-Engine')
+    [void]$arguments.Add($engine)
 
     if ($Item.OutputPath) {
-        [void]$args.Add('-OutputPath')
-        [void]$args.Add([string]$Item.OutputPath)
+        [void]$arguments.Add('-OutputPath')
+        [void]$arguments.Add([string]$Item.OutputPath)
     }
 
     if ($engine -eq 'anime4kcpp') {
-        if ($Options.AcModel) { [void]$args.Add('-Model'); [void]$args.Add([string]$Options.AcModel) }
-        [void]$args.Add('-Scale'); [void]$args.Add('2')
-        if ($Options.AcProcessor) { [void]$args.Add('-AcProcessor'); [void]$args.Add([string]$Options.AcProcessor) }
-        if ($null -ne $Options.AcDevice) { [void]$args.Add('-AcDevice'); [void]$args.Add([string]$Options.AcDevice) }
-        if ($Options.AcBatchSize) { [void]$args.Add('-AcBatchSize'); [void]$args.Add([string]$Options.AcBatchSize) }
-        if ($Options.ExistingOutput) { [void]$args.Add('-ExistingOutput'); [void]$args.Add([string]$Options.ExistingOutput) }
+        if ($Options.AcModel) { [void]$arguments.Add('-Model'); [void]$arguments.Add([string]$Options.AcModel) }
+        [void]$arguments.Add('-Scale'); [void]$arguments.Add('2')
+        if ($Options.AcProcessor) { [void]$arguments.Add('-AcProcessor'); [void]$arguments.Add([string]$Options.AcProcessor) }
+        if ($null -ne $Options.AcDevice) { [void]$arguments.Add('-AcDevice'); [void]$arguments.Add([string]$Options.AcDevice) }
+        if ($Options.AcBatchSize) { [void]$arguments.Add('-AcBatchSize'); [void]$arguments.Add([string]$Options.AcBatchSize) }
+        if ($Options.ExistingOutput) { [void]$arguments.Add('-ExistingOutput'); [void]$arguments.Add([string]$Options.ExistingOutput) }
     } elseif ($engine -eq 'ncnn') {
-        if ($Options.NcnnModel) { [void]$args.Add('-Model'); [void]$args.Add([string]$Options.NcnnModel) }
-        if ($Options.NcnnScale) { [void]$args.Add('-Scale'); [void]$args.Add([string]$Options.NcnnScale) }
-        if ($null -ne $Options.NcnnTile) { [void]$args.Add('-Tile'); [void]$args.Add([string]$Options.NcnnTile) }
-        if ($Options.NcnnGpu) { [void]$args.Add('-Gpu'); [void]$args.Add([string]$Options.NcnnGpu) }
-        if ($Options.NcnnThreads) { [void]$args.Add('-Threads'); [void]$args.Add([string]$Options.NcnnThreads) }
-        if ($Options.NcnnTta) { [void]$args.Add('-Tta') } else { [void]$args.Add('-NoTta') }
+        if ($Options.NcnnModel) { [void]$arguments.Add('-Model'); [void]$arguments.Add([string]$Options.NcnnModel) }
+        if ($Options.NcnnScale) { [void]$arguments.Add('-Scale'); [void]$arguments.Add([string]$Options.NcnnScale) }
+        if ($null -ne $Options.NcnnTile) { [void]$arguments.Add('-Tile'); [void]$arguments.Add([string]$Options.NcnnTile) }
+        if ($Options.NcnnGpu) { [void]$arguments.Add('-Gpu'); [void]$arguments.Add([string]$Options.NcnnGpu) }
+        if ($Options.NcnnThreads) { [void]$arguments.Add('-Threads'); [void]$arguments.Add([string]$Options.NcnnThreads) }
+        if ($Options.NcnnTta) { [void]$arguments.Add('-Tta') } else { [void]$arguments.Add('-NoTta') }
     } elseif ($engine -eq 'magpie') {
         $sel = if ($Options.MagpieSelectionType) { [string]$Options.MagpieSelectionType } else { 'mode' }
-        [void]$args.Add('-MagpieSelectionType'); [void]$args.Add($sel)
-        if ($Options.MagpieScale) { [void]$args.Add('-Scale'); [void]$args.Add([string]$Options.MagpieScale) }
+        [void]$arguments.Add('-MagpieSelectionType'); [void]$arguments.Add($sel)
+        if ($Options.MagpieScale) { [void]$arguments.Add('-Scale'); [void]$arguments.Add([string]$Options.MagpieScale) }
         if ($sel -eq 'effect') {
-            if ($Options.MagpieEffect) { [void]$args.Add('-MagpieEffect'); [void]$args.Add([string]$Options.MagpieEffect) }
+            if ($Options.MagpieEffect) { [void]$arguments.Add('-MagpieEffect'); [void]$arguments.Add([string]$Options.MagpieEffect) }
         } elseif ($sel -eq 'family') {
-            if ($Options.MagpieFamily) { [void]$args.Add('-MagpieFamily'); [void]$args.Add([string]$Options.MagpieFamily) }
-            if ($Options.MagpieTier) { [void]$args.Add('-MagpieTier'); [void]$args.Add([string]$Options.MagpieTier) }
+            if ($Options.MagpieFamily) { [void]$arguments.Add('-MagpieFamily'); [void]$arguments.Add([string]$Options.MagpieFamily) }
+            if ($Options.MagpieTier) { [void]$arguments.Add('-MagpieTier'); [void]$arguments.Add([string]$Options.MagpieTier) }
         } else {
-            if ($Options.MagpieMode) { [void]$args.Add('-MagpieMode'); [void]$args.Add([string]$Options.MagpieMode) }
-            if ($Options.MagpieTier) { [void]$args.Add('-MagpieTier'); [void]$args.Add([string]$Options.MagpieTier) }
+            if ($Options.MagpieMode) { [void]$arguments.Add('-MagpieMode'); [void]$arguments.Add([string]$Options.MagpieMode) }
+            if ($Options.MagpieTier) { [void]$arguments.Add('-MagpieTier'); [void]$arguments.Add([string]$Options.MagpieTier) }
         }
     } elseif ($engine -eq 'realcugan') {
-        if ($Options.RealCuganModel) { [void]$args.Add('-Model'); [void]$args.Add([string]$Options.RealCuganModel) }
-        if ($Options.RealCuganScale) { [void]$args.Add('-Scale'); [void]$args.Add([string]$Options.RealCuganScale) }
-        if ($null -ne $Options.RealCuganNoiseLevel) { [void]$args.Add('-NoiseLevel'); [void]$args.Add([string]$Options.RealCuganNoiseLevel) }
-        if ($null -ne $Options.RealCuganSyncGap) { [void]$args.Add('-SyncGap'); [void]$args.Add([string]$Options.RealCuganSyncGap) }
-        if ($null -ne $Options.RealCuganTile) { [void]$args.Add('-Tile'); [void]$args.Add([string]$Options.RealCuganTile) }
-        if ($Options.RealCuganGpu) { [void]$args.Add('-Gpu'); [void]$args.Add([string]$Options.RealCuganGpu) }
-        if ($Options.RealCuganTta) { [void]$args.Add('-Tta') } else { [void]$args.Add('-NoTta') }
+        if ($Options.RealCuganModel) { [void]$arguments.Add('-Model'); [void]$arguments.Add([string]$Options.RealCuganModel) }
+        if ($Options.RealCuganScale) { [void]$arguments.Add('-Scale'); [void]$arguments.Add([string]$Options.RealCuganScale) }
+        if ($null -ne $Options.RealCuganNoiseLevel) { [void]$arguments.Add('-NoiseLevel'); [void]$arguments.Add([string]$Options.RealCuganNoiseLevel) }
+        if ($null -ne $Options.RealCuganSyncGap) { [void]$arguments.Add('-SyncGap'); [void]$arguments.Add([string]$Options.RealCuganSyncGap) }
+        if ($null -ne $Options.RealCuganTile) { [void]$arguments.Add('-Tile'); [void]$arguments.Add([string]$Options.RealCuganTile) }
+        if ($Options.RealCuganGpu) { [void]$arguments.Add('-Gpu'); [void]$arguments.Add([string]$Options.RealCuganGpu) }
+        if ($Options.RealCuganFormat) { [void]$arguments.Add('-Format'); [void]$arguments.Add([string]$Options.RealCuganFormat) }
+        if ($Options.RealCuganTta) { [void]$arguments.Add('-Tta') } else { [void]$arguments.Add('-NoTta') }
     } elseif ($engine -eq 'comfyui') {
-        if ($Options.ComfyEndpoint) { [void]$args.Add('-ComfyEndpoint'); [void]$args.Add([string]$Options.ComfyEndpoint) }
-        if ($Options.ComfyInstance) { [void]$args.Add('-ComfyInstance'); [void]$args.Add([string]$Options.ComfyInstance) }
-        if ($Options.ComfyPreset) { [void]$args.Add('-ComfyPreset'); [void]$args.Add([string]$Options.ComfyPreset) }
-        if ($Options.ComfyWorkflow) { [void]$args.Add('-ComfyWorkflow'); [void]$args.Add([string]$Options.ComfyWorkflow) }
+        if ($Options.ComfyEndpoint) { [void]$arguments.Add('-ComfyEndpoint'); [void]$arguments.Add([string]$Options.ComfyEndpoint) }
+        if ($Options.ComfyInstance) { [void]$arguments.Add('-ComfyInstance'); [void]$arguments.Add([string]$Options.ComfyInstance) }
+        if ($Options.ComfyPreset) { [void]$arguments.Add('-ComfyPreset'); [void]$arguments.Add([string]$Options.ComfyPreset) }
+        if ($Options.ComfyWorkflow) { [void]$arguments.Add('-ComfyWorkflow'); [void]$arguments.Add([string]$Options.ComfyWorkflow) }
         if ($Options.ComfyParams -and $Options.ComfyParams.Count -gt 0) {
             $json = $Options.ComfyParams | ConvertTo-Json -Compress -Depth 6
-            [void]$args.Add('-ComfyParamsJson')
-            [void]$args.Add($json)
+            [void]$arguments.Add('-ComfyParamsJson')
+            [void]$arguments.Add($json)
         }
     }
 
-    return @($args)
+    if ($DryRun) { [void]$arguments.Add('-DryRun') }
+    return $arguments.ToArray()
 }
 
 function Get-IUKQueueSummary {
@@ -201,7 +204,7 @@ function Get-IUKQueueSummary {
         Failed = 0
         Cancelled = 0
     }
-    foreach ($it in @($Items)) {
+    foreach ($it in $Items) {
         if ($null -eq $it) { continue }
         $summary.Total++
         switch ([string]$it.Status) {

@@ -36,8 +36,9 @@ Desktop.ini
 .env.*
 !.env.example
 
-# Machine-specific local ComfyUI paths and instance settings
+# Machine-specific output paths and ComfyUI settings
 /config.local.json
+/.config.local.json.*.tmp
 
 # ACNet outputs created beside input files/folders
 *_acnet_x2/
