@@ -192,6 +192,36 @@ function Build-IUKUpscaleArguments {
     return $arguments.ToArray()
 }
 
+function Build-IUKComfyBatchArguments {
+    param(
+        [Parameter(Mandatory = $true)] [string]$UpscaleScriptPath,
+        [Parameter(Mandatory = $true)] [string]$ManifestPath,
+        [Parameter(Mandatory = $true)] [hashtable]$Options,
+        [switch]$ContinueOnError,
+        [switch]$DryRun
+    )
+    $arguments = [System.Collections.Generic.List[string]]::new()
+    [void]$arguments.Add('-NoProfile')
+    [void]$arguments.Add('-File')
+    [void]$arguments.Add($UpscaleScriptPath)
+    [void]$arguments.Add('-Engine')
+    [void]$arguments.Add('comfyui')
+    [void]$arguments.Add('-ComfyManifestPath')
+    [void]$arguments.Add($ManifestPath)
+    if ($Options.ComfyEndpoint) { [void]$arguments.Add('-ComfyEndpoint'); [void]$arguments.Add([string]$Options.ComfyEndpoint) }
+    if ($Options.ComfyInstance) { [void]$arguments.Add('-ComfyInstance'); [void]$arguments.Add([string]$Options.ComfyInstance) }
+    if ($Options.ComfyPreset) { [void]$arguments.Add('-ComfyPreset'); [void]$arguments.Add([string]$Options.ComfyPreset) }
+    if ($Options.ComfyWorkflow) { [void]$arguments.Add('-ComfyWorkflow'); [void]$arguments.Add([string]$Options.ComfyWorkflow) }
+    if ($Options.ComfyParams -and $Options.ComfyParams.Count -gt 0) {
+        $json = $Options.ComfyParams | ConvertTo-Json -Compress -Depth 6
+        [void]$arguments.Add('-ComfyParamsJson')
+        [void]$arguments.Add($json)
+    }
+    if ($ContinueOnError) { [void]$arguments.Add('-ContinueOnError') }
+    if ($DryRun) { [void]$arguments.Add('-DryRun') }
+    return @($arguments)
+}
+
 function Get-IUKQueueSummary {
     param(
         [System.Collections.IEnumerable]$Items
@@ -216,4 +246,169 @@ function Get-IUKQueueSummary {
         }
     }
     return $summary
+}
+
+function Save-IUKQueueState {
+    param(
+        [Parameter(Mandatory = $true)] [AllowEmptyCollection()] $Queue,
+        [Parameter(Mandatory = $true)] [string]$StatePath
+    )
+    $dir = Split-Path -Parent $StatePath
+    if ($dir) { [void][IO.Directory]::CreateDirectory($dir) }
+    $items = @(foreach ($q in $Queue) {
+        if (-not $q) { continue }
+        $resArr = @(foreach ($r in $q.Results) {
+            if (-not $r) { continue }
+            [ordered]@{
+                Id = [string]$r.Id
+                Label = [string]$r.Label
+                Engine = [string]$r.Engine
+                Model = [string]$r.Model
+                FilePath = [string]$r.FilePath
+                ElapsedMs = [double]($r.ElapsedMs ?? 0)
+            }
+        })
+        [ordered]@{
+            Id = [string]$q.Id
+            InputPath = [string]$q.InputPath
+            FileName = [string]$q.FileName
+            Status = [string]$q.Status
+            Engine = [string]$q.Engine
+            PresetLabel = [string]$q.PresetLabel
+            OutputPath = [string]$q.OutputPath
+            ElapsedMs = [double]($q.ElapsedMs ?? 0)
+            ErrorMessage = [string]$q.ErrorMessage
+            Results = $resArr
+        }
+    })
+    $payload = [ordered]@{
+        version = 1
+        saved_at = [DateTime]::UtcNow.ToString('o')
+        items = $items
+    }
+    $json = $payload | ConvertTo-Json -Depth 8
+    $tmp = "$StatePath.tmp"
+    [IO.File]::WriteAllText($tmp, $json, [Text.UTF8Encoding]::new($false))
+    [IO.File]::Move($tmp, $StatePath, $true)
+}
+
+function Restore-IUKQueueState {
+    param(
+        [Parameter(Mandatory = $true)] [string]$StatePath
+    )
+    $restored = [System.Collections.Generic.List[object]]::new()
+    $recoveredCount = 0
+    $skippedMissingCount = 0
+    if (-not (Test-Path -LiteralPath $StatePath -PathType Leaf)) {
+        return @{ Items = @(); RecoveredCount = 0; SkippedMissingCount = 0 }
+    }
+    $raw = Get-Content -LiteralPath $StatePath -Raw -Encoding UTF8 -ErrorAction Stop
+    if ([string]::IsNullOrWhiteSpace($raw)) {
+        return @{ Items = @(); RecoveredCount = 0; SkippedMissingCount = 0 }
+    }
+    $doc = $raw | ConvertFrom-Json -ErrorAction Stop
+    foreach ($entry in $doc.items) {
+        $inPath = [string]$entry.InputPath
+        if ([string]::IsNullOrWhiteSpace($inPath) -or -not (Test-Path -LiteralPath $inPath -PathType Leaf)) {
+            $skippedMissingCount++
+            continue
+        }
+        $item = New-IUKQueueItem -InputPath $inPath -Engine ([string]($entry.Engine ?? 'anime4kcpp')) -PresetLabel ([string]($entry.PresetLabel ?? ''))
+        if ($entry.Id) { $item.Id = [string]$entry.Id }
+        $status = [string]($entry.Status ?? '待处理')
+        if ($status -eq '处理中') {
+            $status = '待处理'
+            $recoveredCount++
+        }
+        $item.Status = $status
+        $item.OutputPath = [string]($entry.OutputPath ?? '')
+        $item.ElapsedMs = [double]($entry.ElapsedMs ?? 0)
+        $item.ErrorMessage = [string]($entry.ErrorMessage ?? '')
+        foreach ($r in $entry.Results) {
+            if (-not $r) { continue }
+            $fp = [string]$r.FilePath
+            if ([string]::IsNullOrWhiteSpace($fp) -or -not (Test-Path -LiteralPath $fp -PathType Leaf)) { continue }
+            [void]$item.Results.Add([pscustomobject]@{
+                Id = [string]($r.Id ?? [guid]::NewGuid().ToString('N'))
+                Label = [string]$r.Label
+                Engine = [string]$r.Engine
+                Model = [string]$r.Model
+                FilePath = $fp
+                ElapsedMs = [double]($r.ElapsedMs ?? 0)
+            })
+        }
+        [void]$restored.Add($item)
+    }
+    return @{
+        Items = $restored.ToArray()
+        RecoveredCount = $recoveredCount
+        SkippedMissingCount = $skippedMissingCount
+    }
+}
+
+function Get-IUKImageSizeSafe([string]$Path) {
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
+    $fs = $null
+    $img = $null
+    try {
+        $fs = [IO.File]::OpenRead($Path)
+        $img = [System.Drawing.Image]::FromStream($fs, $false, $false)
+        return @{ Width = [int]$img.Width; Height = [int]$img.Height }
+    } catch {
+        return $null
+    } finally {
+        if ($img) { $img.Dispose() }
+        if ($fs) { $fs.Dispose() }
+    }
+}
+
+function Get-IUKQueueTelemetryRows {
+    param([Parameter(Mandatory = $true)] [AllowEmptyCollection()] $Queue)
+
+    foreach ($q in $Queue) {
+        if (-not $q) { continue }
+        $outPath = if ($q.Results.Count -gt 0 -and $q.Results[-1].FilePath) {
+            $q.Results[-1].FilePath
+        } else {
+            $q.OutputPath
+        }
+        $inSize = Get-IUKImageSizeSafe -Path $q.InputPath
+        $outSize = Get-IUKImageSizeSafe -Path $outPath
+        $elapsedSec = if ($q.ElapsedMs -gt 0) { [math]::Round([double]$q.ElapsedMs / 1000.0, 3) } else { 0.0 }
+        $mpPerSec = if ($elapsedSec -gt 0 -and $outSize) {
+            [math]::Round((($outSize.Width * $outSize.Height) / 1000000.0) / $elapsedSec, 3)
+        } else { 0.0 }
+        [pscustomobject]@{
+            FileName = $q.FileName
+            InputPath = $q.InputPath
+            OutputPath = $outPath
+            Engine = $q.Engine
+            Status = $q.Status
+            ElapsedSec = $elapsedSec
+            InputWidth = if ($inSize) { $inSize.Width }
+            InputHeight = if ($inSize) { $inSize.Height }
+            OutputWidth = if ($outSize) { $outSize.Width }
+            OutputHeight = if ($outSize) { $outSize.Height }
+            MegapixelsPerSec = $mpPerSec
+            ErrorMessage = $q.ErrorMessage
+        }
+    }
+}
+
+function Export-IUKQueueReport {
+    param(
+        [Parameter(Mandatory = $true)] [AllowEmptyCollection()] $Queue,
+        [Parameter(Mandatory = $true)] [string]$OutputPath
+    )
+    $dir = Split-Path -Parent $OutputPath
+    if ($dir) { [void][IO.Directory]::CreateDirectory($dir) }
+    $rows = @(Get-IUKQueueTelemetryRows -Queue $Queue)
+    if ([IO.Path]::GetExtension($OutputPath) -eq '.json') {
+        $json = ConvertTo-Json -InputObject $rows -Depth 4
+        [IO.File]::WriteAllText($OutputPath, $json, [Text.UTF8Encoding]::new($false))
+    } else {
+        [string[]]$lines = @($rows | ConvertTo-Csv -NoTypeInformation)
+        [IO.File]::WriteAllLines($OutputPath, $lines, [Text.UTF8Encoding]::new($true))
+    }
+    return [pscustomobject]@{ OutputPath = $OutputPath; RowCount = $rows.Count }
 }

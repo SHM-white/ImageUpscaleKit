@@ -1,14 +1,22 @@
+$queueStatePath = Join-Path $Root 'temp\gui-queue-state.json'
+$saveQueueStateSafe = {
+    if ($state.SuppressQueueSave) { return }
+    try { Save-IUKQueueState -Queue $state.Queue -StatePath $queueStatePath } catch {}
+}
+
 # --- Left Pane: Queue + Status/Error Details ---
 $leftToolbar = [System.Windows.Forms.FlowLayoutPanel]::new()
 $leftToolbar.Dock = [System.Windows.Forms.DockStyle]::Top
 $leftToolbar.Height = 65
+$leftToolbar.AutoSize = $true
 $leftToolbar.Padding = [System.Windows.Forms.Padding]::new(4, 3, 4, 2)
 
 $btnRemoveSel = [System.Windows.Forms.Button]::new(); $btnRemoveSel.Text = '移除选中'; $btnRemoveSel.Size = [System.Drawing.Size]::new(76, 24)
 $btnClearDone = [System.Windows.Forms.Button]::new(); $btnClearDone.Text = '清已完成'; $btnClearDone.Size = [System.Drawing.Size]::new(76, 24)
 $btnRetryFail = [System.Windows.Forms.Button]::new(); $btnRetryFail.Text = '重试失败'; $btnRetryFail.Size = [System.Drawing.Size]::new(76, 24)
 $btnRequeueAll = [System.Windows.Forms.Button]::new(); $btnRequeueAll.Text = '全部重新排队'; $btnRequeueAll.Size = [System.Drawing.Size]::new(110, 24)
-$leftToolbar.Controls.AddRange(@($btnRemoveSel, $btnClearDone, $btnRetryFail, $btnRequeueAll))
+$btnExportReport = [System.Windows.Forms.Button]::new(); $btnExportReport.Text = '导出报告'; $btnExportReport.Size = [System.Drawing.Size]::new(64, 24)
+$leftToolbar.Controls.AddRange(@($btnRemoveSel, $btnClearDone, $btnRetryFail, $btnRequeueAll, $btnExportReport))
 $leftToolbar.SetFlowBreak($btnClearDone, $true)
 
 $queueList = [System.Windows.Forms.ListView]::new()
@@ -102,6 +110,22 @@ $showStatusLog = {
         $txtErrLog.ForeColor = [System.Drawing.Color]::FromArgb(30, 36, 44)
     }
 }
+
+$btnExportReport.Add_Click({
+    $dlg = [System.Windows.Forms.SaveFileDialog]::new()
+    $dlg.Filter = 'CSV 报表 (*.csv)|*.csv|JSON 报表 (*.json)|*.json'
+    $dlg.FileName = 'queue-report.csv'
+    try {
+        if ($dlg.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) {
+            $report = Export-IUKQueueReport -Queue $state.Queue -OutputPath $dlg.FileName
+            & $showStatusLog '已导出报告' "已导出 $($report.RowCount) 项到 $($report.OutputPath)"
+        }
+    } catch {
+        & $showStatusLog '报告导出失败' $_.Exception.GetBaseException().Message -IsError
+    } finally {
+        $dlg.Dispose()
+    }
+})
 
 $refreshQueueUI = {
     $state.Syncing = $true
@@ -219,6 +243,7 @@ $enqueuePaths = {
     if ($firstNewIdx -ge 0 -and $queueList.SelectedIndices.Count -eq 0) {
         $queueList.Items[$firstNewIdx].Selected = $true
     }
+    & $saveQueueStateSafe
     return $added
 }
 
@@ -258,6 +283,7 @@ $btnClearQueue.Add_Click({
     $state.Queue.Clear()
     $compWrap.Control.ClearAll()
     & $refreshQueueUI
+    & $saveQueueStateSafe
 })
 
 $removeSelected = {
@@ -265,6 +291,7 @@ $removeSelected = {
         if ($state.Queue[$idx].Status -ne '处理中') { $state.Queue.RemoveAt($idx) }
     }
     & $refreshQueueUI
+    & $saveQueueStateSafe
 }
 $btnRemoveSel.Add_Click($removeSelected)
 $miRemove.Add_Click($removeSelected)
@@ -276,6 +303,7 @@ $btnClearDone.Add_Click({
         }
     }
     & $refreshQueueUI
+    & $saveQueueStateSafe
 })
 
 $btnRetryFail.Add_Click({
@@ -286,6 +314,7 @@ $btnRetryFail.Add_Click({
         }
     }
     & $refreshQueueUI
+    & $saveQueueStateSafe
 })
 
 $showQueueSelection = {
@@ -351,6 +380,7 @@ $requeueItems = {
     }
     & $refreshQueueUI
     if (-not $state.IsRunning) { & $showQueueSelection }
+    & $saveQueueStateSafe
 }
 
 $miRequeue.Add_Click({

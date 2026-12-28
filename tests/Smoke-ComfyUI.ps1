@@ -285,6 +285,17 @@ try {
     $server = [ImageUpscaleKit.Tests.MockComfyServer]::new($outBytes)
     try {
         # 1. XPU & CUDA /system_stats parsing
+        # Package capabilities and secondary devices must not override the primary device.
+        $mixedDevices = @{
+            system = @{ pytorch_version = '2.9.1+xpu' }
+            devices = @(@{ type = 'cpu'; name = 'CPU' }, @{ type = 'xpu'; name = 'Intel Arc B580' })
+        }
+        Assert ((Get-IUKComfyBackendFamily $mixedDevices) -eq 'CPU') 'Expected CPU as the active device'
+        $mixedDevices.devices[0] = @{ type = 'cuda'; name = 'NVIDIA GPU' }
+        Assert ((Get-IUKComfyBackendFamily $mixedDevices) -eq 'CUDA') 'Expected primary CUDA despite secondary XPU'
+        $mixedDevices.devices = @()
+        Assert ((Get-IUKComfyBackendFamily $mixedDevices) -eq 'Unknown') 'Do not infer an active device from the PyTorch build'
+
         $server.Mode = 'XPU'
         $connXpu = Test-IUKComfyUIConnection -ApiUrl $server.BaseUrl
         Assert $connXpu.Connected 'Expected XPU mock server connected'

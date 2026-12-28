@@ -8,7 +8,9 @@ param(
     [string]$WorkflowMapPath,
     [hashtable]$WorkflowParams,
     [string]$LogPath,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [string]$ManifestPath,
+    [switch]$ContinueOnError
 )
 
 $Script:IUKComfyObjectInfoCache = @{}
@@ -30,24 +32,19 @@ function Convert-IUKHttpToWsUrl([string]$HttpUrl) {
 
 function Get-IUKComfyBackendFamily($SystemInfo) {
     if (-not $SystemInfo) { return 'Unknown' }
-    $pt = [string]($SystemInfo.system.pytorch_version ?? '')
-    $devs = @($SystemInfo.devices)
-    foreach ($d in $devs) {
-        $dtype = ([string]($d.type ?? '')).ToLowerInvariant()
-        $dname = [string]($d.name ?? '')
-        if ($dtype -eq 'xpu' -or $dname -match 'Intel.*Arc') { return 'XPU' }
+    $devices = @($SystemInfo.devices)
+    if ($devices.Count -eq 0 -or -not $devices[0]) { return 'Unknown' }
+
+    # ComfyUI lists its active device first; the PyTorch build and secondary
+    # adapters do not tell us which device is actually running inference.
+    $deviceType = ([string]($devices[0].type ?? '')).Trim().ToLowerInvariant()
+    switch ($deviceType) {
+        'xpu' { return 'XPU' }
+        'cuda' { return 'CUDA' }
+        'mps' { return 'MPS' }
+        'cpu' { return 'CPU' }
+        default { return 'Unknown' }
     }
-    if ($pt -match '\+xpu') { return 'XPU' }
-    foreach ($d in $devs) {
-        if (([string]($d.type ?? '')).ToLowerInvariant() -eq 'cuda') { return 'CUDA' }
-    }
-    if ($pt -match '\+cu') { return 'CUDA' }
-    foreach ($d in $devs) {
-        $dtype = ([string]($d.type ?? '')).ToLowerInvariant()
-        if ($dtype -eq 'mps') { return 'MPS' }
-        if ($dtype -eq 'cpu') { return 'CPU' }
-    }
-    return 'Unknown'
 }
 
 function Test-IUKComfyUIConnection {
@@ -764,7 +761,7 @@ function Wait-IUKComfyPromptCompletion {
 
 function Invoke-IUKComfyUIWorkflow {
     param(
-        [Parameter(Mandatory = $true)] [string]$InputPath,
+        [string]$InputPath,
         [string]$OutputPath,
         [string]$ApiUrl,
         [string]$InstanceName,
@@ -776,12 +773,44 @@ function Invoke-IUKComfyUIWorkflow {
         [string]$Root = $PSScriptRoot,
         [scriptblock]$OnProgress,
         [scriptblock]$ShouldCancel,
-        [switch]$DryRun
+        [switch]$DryRun,
+        [string]$ManifestPath,
+        [switch]$ContinueOnError
     )
     . (Join-Path $PSScriptRoot 'ConfigHelpers.ps1')
-    $exts = @('.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.tiff')
-    $inputs = Get-IUKImageInputs $InputPath $exts -RequireSupportedExtension
-    $inputItem = $inputs.Item
+    $isManifestMode = [bool]$ManifestPath
+    if ($isManifestMode) {
+        $ManifestPath = Resolve-IUKFilePath $ManifestPath
+        $manifestEntries = Get-Content -LiteralPath $ManifestPath -Raw -Encoding UTF8 -ErrorAction Stop |
+            ConvertFrom-Json -NoEnumerate -ErrorAction Stop
+        if ($null -ne $manifestEntries -and $manifestEntries -isnot [array]) {
+            throw 'ComfyUI manifest must be a JSON array.'
+        }
+        if ($null -eq $manifestEntries -or $manifestEntries.Count -eq 0) {
+            throw 'ComfyUI manifest contains no jobs.'
+        }
+
+        $jobs = @(foreach ($entry in $manifestEntries) {
+            if ([string]::IsNullOrWhiteSpace($entry.input) -or [string]::IsNullOrWhiteSpace($entry.output)) {
+                throw 'Each ComfyUI manifest job must specify an input and output path.'
+            }
+            $source = Resolve-IUKFilePath $entry.input
+            $dest = Resolve-IUKFilePath $entry.output
+            if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+                throw "ComfyUI manifest input file does not exist: $source"
+            }
+            if ($dest -eq $source) { throw "Output must not replace the input image: $dest" }
+            @{ id = [string]$entry.id; input = $source; output = $dest }
+        })
+        Assert-IUKImageDestinations $jobs ($jobs | ForEach-Object { [IO.FileInfo]::new($_.input) })
+        $inputLabel = $ManifestPath
+        $outputLabel = "$($jobs.Count) manifest destinations"
+    } else {
+        if (-not $InputPath) { throw 'InputPath is required when no ComfyUI manifest is provided.' }
+        $exts = @('.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.tiff')
+        $inputs = Get-IUKImageInputs $InputPath $exts -RequireSupportedExtension
+        $inputItem = $inputs.Item
+    }
 
     # Resolve endpoint & instance configuration
     $resolvedUrl = $ApiUrl
@@ -840,21 +869,25 @@ function Invoke-IUKComfyUIWorkflow {
         Get-Content -LiteralPath $effectiveMapPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
     } else { $null }
 
-    if (-not $OutputPath) {
-        $OutputPath = if ($inputItem.PSIsContainer) { Get-IUKSiblingOutputPath $inputItem '_comfyui' }
-                      else { Join-Path $inputItem.DirectoryName ($inputItem.BaseName + '_comfyui.png') }
+    if (-not $isManifestMode) {
+        if (-not $OutputPath) {
+            $OutputPath = if ($inputItem.PSIsContainer) { Get-IUKSiblingOutputPath $inputItem '_comfyui' }
+                          else { Join-Path $inputItem.DirectoryName ($inputItem.BaseName + '_comfyui.png') }
+        }
+        $OutputPath = Resolve-IUKFilePath $OutputPath
+        $isOutputDirectory = $inputItem.PSIsContainer -or (Test-Path -LiteralPath $OutputPath -PathType Container)
+        if ($isOutputDirectory -and (Test-Path -LiteralPath $OutputPath -PathType Leaf)) {
+            throw "Batch output must be a directory: $OutputPath"
+        }
+        $jobs = @(foreach ($file in $inputs.Files) {
+            $dest = if ($isOutputDirectory) { Join-Path $OutputPath ($file.BaseName + '.png') } else { $OutputPath }
+            if ($dest -eq $file.FullName) { throw "Output must not replace the input image: $dest" }
+            @{ id = ''; input = $file.FullName; output = $dest }
+        })
+        Assert-IUKImageDestinations $jobs $inputs.Files
+        $inputLabel = $inputItem.FullName
+        $outputLabel = $OutputPath
     }
-    $OutputPath = Resolve-IUKFilePath $OutputPath
-    $isOutputDirectory = $inputItem.PSIsContainer -or (Test-Path -LiteralPath $OutputPath -PathType Container)
-    if ($isOutputDirectory -and (Test-Path -LiteralPath $OutputPath -PathType Leaf)) {
-        throw "Batch output must be a directory: $OutputPath"
-    }
-    $jobs = @(foreach ($file in $inputs.Files) {
-        $dest = if ($isOutputDirectory) { Join-Path $OutputPath ($file.BaseName + '.png') } else { $OutputPath }
-        if ($dest -eq $file.FullName) { throw "Output must not replace the input image: $dest" }
-        @{ input = $file.FullName; output = $dest }
-    })
-    Assert-IUKImageDestinations $jobs $inputs.Files
 
     $preMapped = Apply-IUKComfyWorkflowMapping -WorkflowObj $wfObj -MappingObj $mapObj -ParamValues $effectiveParams -UploadedImageName 'placeholder.png'
     if ($DryRun) {
@@ -862,7 +895,7 @@ function Invoke-IUKComfyUIWorkflow {
         if ($presetPath) { $sources += $presetPath }
         $sources += $effectiveWfPath
         if ($null -ne $mapObj) { $sources += $effectiveMapPath }
-        Write-IUKDryRunPlan comfyui $sources $inputItem.FullName $OutputPath $jobs @{
+        Write-IUKDryRunPlan comfyui $sources $inputLabel $outputLabel $jobs @{
             endpoint = $resolvedUrl; endpointSource = $endpointSource; instance = $resolvedInstance
             preset = $presetLabel; workflow = $effectiveWfPath; workflowMap = $effectiveMapPath
             parameters = $effectiveParams; appliedParameters = $preMapped.AppliedParams
@@ -878,12 +911,17 @@ function Invoke-IUKComfyUIWorkflow {
     $http.Timeout = [TimeSpan]::FromSeconds(120)
     $job = $null
     $promptId = ''
+    $hadFailure = $false
 
     try {
         Write-IUKRunLog $logFile 'comfyui' "Endpoint: $resolvedUrl | Workflow: $effectiveWfPath"
         $conn = Test-IUKComfyUIConnection -ApiUrl $resolvedUrl -TimeoutSec 5 -IncludeObjectInfo
         if (-not $conn.Connected) { throw "Cannot connect to ComfyUI at ${resolvedUrl}: $($conn.Error)" }
-        $objInfo = if ($conn.ObjectInfo) { $conn.ObjectInfo } else { Get-IUKComfyUIObjectInfo -ApiUrl $resolvedUrl -ForceRefresh }
+        $objInfo = $conn.ObjectInfo
+        if (-not $objInfo) {
+            if ($isManifestMode) { throw "Could not read ComfyUI node metadata at $resolvedUrl." }
+            $objInfo = Get-IUKComfyUIObjectInfo -ApiUrl $resolvedUrl -ForceRefresh
+        }
         $preflight = Test-IUKComfyWorkflowPreflight -WorkflowObj $preMapped.Workflow -ObjectInfo $objInfo -SystemInfo $conn
         if (-not $preflight.Valid) { throw ($preflight.Errors -join "`n") }
         foreach ($warning in $preflight.Warnings) { Write-IUKRunLog $logFile 'comfyui' $warning 'WARN' }
@@ -891,124 +929,143 @@ function Invoke-IUKComfyUIWorkflow {
             $sw = [Diagnostics.Stopwatch]::StartNew()
             $dest = $job.output
             $promptId = ''
-            if ($ShouldCancel -and (& $ShouldCancel)) { throw 'ComfyUI task cancelled before upload.' }
-            Write-IUKRunLog $logFile 'comfyui' "Processing: $($job.input) -> $dest"
-
-            $uploaded = Send-IUKComfyImage -ApiUrl $resolvedUrl -ImagePath $job.input -Client $http
-            $serverImgName = if ($uploaded.subfolder) { "$($uploaded.subfolder)/$($uploaded.name)" } else { [string]$uploaded.name }
-            $mapped = Apply-IUKComfyWorkflowMapping -WorkflowObj $wfObj -MappingObj $mapObj -ParamValues $effectiveParams -UploadedImageName $serverImgName
-
-            $clientId = [guid]::NewGuid().ToString('N')
-            $wsUrl = (Convert-IUKHttpToWsUrl $resolvedUrl) + "/ws?client_id=$clientId"
-            $ws = [System.Net.WebSockets.ClientWebSocket]::new()
             try {
-                $wsCts = [System.Threading.CancellationTokenSource]::new(10000)
-                try {
-                    $null = $ws.ConnectAsync([Uri]$wsUrl, $wsCts.Token).GetAwaiter().GetResult()
-                } catch {
-                    Write-IUKRunLog $logFile 'comfyui' "Progress socket unavailable; polling history: $_" 'WARN'
-                } finally { $wsCts.Dispose() }
+                if ($isManifestMode) { Write-Host "[IUK-ITEM-START] $($job.id)" }
+                if ($ShouldCancel -and (& $ShouldCancel)) { throw 'ComfyUI task cancelled before upload.' }
+                Write-IUKRunLog $logFile 'comfyui' "Processing: $($job.input) -> $dest"
 
-                $payloadJson = ([ordered]@{
-                    prompt = $mapped.Workflow
-                    client_id = $clientId
-                }) | ConvertTo-Json -Depth 30
-                $content = [System.Net.Http.StringContent]::new($payloadJson, [Text.Encoding]::UTF8, 'application/json')
+                $uploaded = Send-IUKComfyImage -ApiUrl $resolvedUrl -ImagePath $job.input -Client $http
+                $serverImgName = if ($uploaded.subfolder) { "$($uploaded.subfolder)/$($uploaded.name)" } else { [string]$uploaded.name }
+                $mapped = Apply-IUKComfyWorkflowMapping -WorkflowObj $wfObj -MappingObj $mapObj -ParamValues $effectiveParams -UploadedImageName $serverImgName
+
+                $clientId = [guid]::NewGuid().ToString('N')
+                $wsUrl = (Convert-IUKHttpToWsUrl $resolvedUrl) + "/ws?client_id=$clientId"
+                $ws = [System.Net.WebSockets.ClientWebSocket]::new()
                 try {
-                    $submitResp = $http.PostAsync("$resolvedUrl/prompt", $content).GetAwaiter().GetResult()
+                    $wsCts = [System.Threading.CancellationTokenSource]::new(10000)
                     try {
-                        $submitBody = $submitResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-                        if (-not $submitResp.IsSuccessStatusCode) {
-                            $fmt = Format-IUKComfyError -RawError $submitBody -BackendFamily $conn.BackendFamily
-                            throw "HTTP $([int]$submitResp.StatusCode) [$($fmt.Category)] $($fmt.Message)"
-                        }
-                    } finally { $submitResp.Dispose() }
-                } finally { $content.Dispose() }
-                $submitObj = ConvertFrom-Json -InputObject $submitBody -ErrorAction Stop
-                $promptId = [string]$submitObj.prompt_id
-                if (-not $promptId) {
-                    $fmt = Format-IUKComfyError -RawError $submitBody -BackendFamily $conn.BackendFamily
-                    throw "ComfyUI did not return a prompt ID. [$($fmt.Category)] $($fmt.Message)"
-                }
-                if ($submitObj.node_errors -and @($submitObj.node_errors.PSObject.Properties).Count -gt 0) {
-                    Write-IUKRunLog $logFile 'comfyui' ($submitObj.node_errors | ConvertTo-Json -Depth 20 -Compress) 'WARN'
-                }
+                        $null = $ws.ConnectAsync([Uri]$wsUrl, $wsCts.Token).GetAwaiter().GetResult()
+                    } catch {
+                        Write-IUKRunLog $logFile 'comfyui' "Progress socket unavailable; polling history: $_" 'WARN'
+                    } finally { $wsCts.Dispose() }
 
-                $histEntry = Wait-IUKComfyPromptCompletion `
-                    -ApiUrl $resolvedUrl `
-                    -PromptId $promptId `
-                    -WebSocket $ws `
-                    -BackendFamily $conn.BackendFamily `
-                    -OnProgress $OnProgress `
-                    -ShouldCancel $ShouldCancel
+                    $payloadJson = ([ordered]@{
+                        prompt = $mapped.Workflow
+                        client_id = $clientId
+                    }) | ConvertTo-Json -Depth 30
+                    $content = [System.Net.Http.StringContent]::new($payloadJson, [Text.Encoding]::UTF8, 'application/json')
+                    try {
+                        $submitResp = $http.PostAsync("$resolvedUrl/prompt", $content).GetAwaiter().GetResult()
+                        try {
+                            $submitBody = $submitResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                            if (-not $submitResp.IsSuccessStatusCode) {
+                                $fmt = Format-IUKComfyError -RawError $submitBody -BackendFamily $conn.BackendFamily
+                                throw "HTTP $([int]$submitResp.StatusCode) [$($fmt.Category)] $($fmt.Message)"
+                            }
+                        } finally { $submitResp.Dispose() }
+                    } finally { $content.Dispose() }
+                    $submitObj = ConvertFrom-Json -InputObject $submitBody -ErrorAction Stop
+                    $promptId = [string]$submitObj.prompt_id
+                    if (-not $promptId) {
+                        $fmt = Format-IUKComfyError -RawError $submitBody -BackendFamily $conn.BackendFamily
+                        throw "ComfyUI did not return a prompt ID. [$($fmt.Category)] $($fmt.Message)"
+                    }
+                    if ($submitObj.node_errors -and @($submitObj.node_errors.PSObject.Properties).Count -gt 0) {
+                        Write-IUKRunLog $logFile 'comfyui' ($submitObj.node_errors | ConvertTo-Json -Depth 20 -Compress) 'WARN'
+                    }
 
-                $outImgInfo = $null
-                if ($mapped.OutputNodeId) {
-                    $outImgInfo = @($histEntry.outputs.($mapped.OutputNodeId).images) | Select-Object -First 1
-                    if (-not $outImgInfo) { throw "ComfyUI prompt '$promptId' returned no image for output node '$($mapped.OutputNodeId)'." }
-                } else {
-                    foreach ($op in $histEntry.outputs.PSObject.Properties) {
-                        if ($op.Value.images -and @($op.Value.images).Count -gt 0) {
-                            $outImgInfo = @($op.Value.images)[0]
-                            break
+                    $histEntry = Wait-IUKComfyPromptCompletion `
+                        -ApiUrl $resolvedUrl `
+                        -PromptId $promptId `
+                        -WebSocket $ws `
+                        -BackendFamily $conn.BackendFamily `
+                        -OnProgress $OnProgress `
+                        -ShouldCancel $ShouldCancel
+
+                    $outImgInfo = $null
+                    if ($mapped.OutputNodeId) {
+                        $outImgInfo = @($histEntry.outputs.($mapped.OutputNodeId).images) | Select-Object -First 1
+                        if (-not $outImgInfo) { throw "ComfyUI prompt '$promptId' returned no image for output node '$($mapped.OutputNodeId)'." }
+                    } else {
+                        foreach ($op in $histEntry.outputs.PSObject.Properties) {
+                            if ($op.Value.images -and @($op.Value.images).Count -gt 0) {
+                                $outImgInfo = @($op.Value.images)[0]
+                                break
+                            }
                         }
                     }
-                }
-                if (-not $outImgInfo.filename) { throw "ComfyUI completed prompt '$promptId' without a usable output filename." }
+                    if (-not $outImgInfo.filename) { throw "ComfyUI completed prompt '$promptId' without a usable output filename." }
 
-                $fn = [Uri]::EscapeDataString([string]$outImgInfo.filename)
-                $sf = [Uri]::EscapeDataString([string]($outImgInfo.subfolder ?? ''))
-                $tp = [Uri]::EscapeDataString([string]($outImgInfo.type ?? 'output'))
-                $destParent = Split-Path -Parent $dest
-                [void][IO.Directory]::CreateDirectory($destParent)
-                $pending = Join-Path $destParent ('.iuk-comfy-' + [guid]::NewGuid().ToString('N') + '.tmp')
-                $downloadCts = [Threading.CancellationTokenSource]::new($http.Timeout)
-                try {
-                    $viewUrl = "$resolvedUrl/view?filename=$fn&subfolder=$sf&type=$tp"
-                    $viewResp = $http.GetAsync($viewUrl, [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $downloadCts.Token).GetAwaiter().GetResult()
+                    $fn = [Uri]::EscapeDataString([string]$outImgInfo.filename)
+                    $sf = [Uri]::EscapeDataString([string]($outImgInfo.subfolder ?? ''))
+                    $tp = [Uri]::EscapeDataString([string]($outImgInfo.type ?? 'output'))
+                    $destParent = Split-Path -Parent $dest
+                    [void][IO.Directory]::CreateDirectory($destParent)
+                    $pending = Join-Path $destParent ('.iuk-comfy-' + [guid]::NewGuid().ToString('N') + '.tmp')
+                    $downloadCts = [Threading.CancellationTokenSource]::new($http.Timeout)
                     try {
-                        if (-not $viewResp.IsSuccessStatusCode) {
-                            $body = $viewResp.Content.ReadAsStringAsync($downloadCts.Token).GetAwaiter().GetResult()
-                            throw "ComfyUI output download failed (HTTP $([int]$viewResp.StatusCode)): $body"
-                        }
-                        $file = [IO.File]::Open($pending, [IO.FileMode]::CreateNew)
+                        $viewUrl = "$resolvedUrl/view?filename=$fn&subfolder=$sf&type=$tp"
+                        $viewResp = $http.GetAsync($viewUrl, [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $downloadCts.Token).GetAwaiter().GetResult()
                         try {
-                            $null = $viewResp.Content.CopyToAsync($file, $downloadCts.Token).GetAwaiter().GetResult()
-                            $length = $viewResp.Content.Headers.ContentLength
-                            if ($null -ne $length -and $file.Length -ne $length) { throw "Incomplete ComfyUI download (expected $length bytes, got $($file.Length))." }
-                        } finally { $file.Dispose() }
-                    } finally { $viewResp.Dispose() }
-                    Assert-IUKEncodedImage $pending
-                    [IO.File]::Move($pending, $dest, $true)
-                } finally {
-                    $downloadCts.Dispose()
-                    try { [IO.File]::Delete($pending) }
-                    catch { Write-Warning "Could not remove ComfyUI staged output '$pending': $_" }
-                }
-            } finally { $ws.Dispose() }
+                            if (-not $viewResp.IsSuccessStatusCode) {
+                                $body = $viewResp.Content.ReadAsStringAsync($downloadCts.Token).GetAwaiter().GetResult()
+                                throw "ComfyUI output download failed (HTTP $([int]$viewResp.StatusCode)): $body"
+                            }
+                            $file = [IO.File]::Open($pending, [IO.FileMode]::CreateNew)
+                            try {
+                                $null = $viewResp.Content.CopyToAsync($file, $downloadCts.Token).GetAwaiter().GetResult()
+                                $length = $viewResp.Content.Headers.ContentLength
+                                if ($null -ne $length -and $file.Length -ne $length) { throw "Incomplete ComfyUI download (expected $length bytes, got $($file.Length))." }
+                            } finally { $file.Dispose() }
+                        } finally { $viewResp.Dispose() }
+                        Assert-IUKEncodedImage $pending
+                        [IO.File]::Move($pending, $dest, $true)
+                    } finally {
+                        $downloadCts.Dispose()
+                        try { [IO.File]::Delete($pending) }
+                        catch { Write-Warning "Could not remove ComfyUI staged output '$pending': $_" }
+                    }
+                } finally { $ws.Dispose() }
 
-            $sw.Stop()
-            $postConn = Test-IUKComfyUIConnection -ApiUrl $resolvedUrl -TimeoutSec 2 -SkipObjectInfo
-            $record = [pscustomobject]@{
-                InputPath = $job.input
-                OutputPath = $dest
-                PromptId = $promptId
-                ApiUrl = $resolvedUrl
-                BackendFamily = $conn.BackendFamily
-                DeviceName = $conn.PrimaryDeviceName
-                ComfyVersion = $conn.ComfyVersion
-                PyTorchVersion = $conn.PyTorchVersion
-                Preset = $presetLabel
-                ElapsedMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 1)
-                VramTotalMb = $conn.VramTotalMb
-                VramFreeAfterMb = if ($postConn.Connected) { $postConn.VramFreeMb } else { 0.0 }
-                LogFile = $logFile
+                $sw.Stop()
+                $postConn = if (-not $isManifestMode) {
+                    Test-IUKComfyUIConnection -ApiUrl $resolvedUrl -TimeoutSec 2 -SkipObjectInfo
+                }
+                $record = [pscustomobject]@{
+                    InputPath = $job.input
+                    OutputPath = $dest
+                    PromptId = $promptId
+                    ApiUrl = $resolvedUrl
+                    BackendFamily = $conn.BackendFamily
+                    DeviceName = $conn.PrimaryDeviceName
+                    ComfyVersion = $conn.ComfyVersion
+                    PyTorchVersion = $conn.PyTorchVersion
+                    Preset = $presetLabel
+                    ElapsedMs = [math]::Round($sw.Elapsed.TotalMilliseconds, 1)
+                    VramTotalMb = $conn.VramTotalMb
+                    VramFreeAfterMb = if ($postConn -and $postConn.Connected) { $postConn.VramFreeMb } else { 0.0 }
+                    LogFile = $logFile
+                }
+                Write-IUKRunLog $logFile 'comfyui' ($record | ConvertTo-Json -Compress)
+                [void]$results.Add($record)
+                Write-Host "ComfyUI Done [$($conn.BackendFamily) / $($conn.PrimaryDeviceName)]: $dest ($([math]::Round($sw.Elapsed.TotalSeconds, 2))s)" -ForegroundColor Green
+                if ($isManifestMode) {
+                    Write-Host "[IUK-ITEM-OK] $($job.id)|$([math]::Round($sw.Elapsed.TotalMilliseconds, 1))|$dest"
+                }
+            } catch {
+                if (-not $isManifestMode) { throw }
+                $sw.Stop()
+                $singleLine = ($_.Exception.Message -replace '\r?\n', ' ').Trim()
+                $context = $job.input
+                if ($promptId) { $context += " | prompt $promptId" }
+                Write-IUKFailureLog $logFile 'comfyui' "$context`n$($_.Exception.Message)"
+                Write-Host "[IUK-ITEM-FAIL] $($job.id)|$([math]::Round($sw.Elapsed.TotalMilliseconds, 1))|$singleLine"
+                $hadFailure = $true
+                if (-not $ContinueOnError) { throw }
             }
-            [void]$results.Add($record)
-            Write-IUKRunLog $logFile 'comfyui' ($record | ConvertTo-Json -Compress)
-            Write-Host "ComfyUI Done [$($conn.BackendFamily) / $($conn.PrimaryDeviceName)]: $dest ($([math]::Round($sw.Elapsed.TotalSeconds, 2))s)" -ForegroundColor Green
         }
     } catch {
+        if ($isManifestMode -and $hadFailure) { throw }
         $context = if ($job) { $job.input } else { $effectiveWfPath }
         if ($promptId) { $context += " | prompt $promptId" }
         Write-IUKFailureLog $logFile 'comfyui' "$context`n$($_.Exception.Message)"
@@ -1021,13 +1078,14 @@ function Invoke-IUKComfyUIWorkflow {
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    if (-not $InputPath) {
-        throw 'InputPath is required when executing ComfyUI.ps1 directly.'
+    if (-not $InputPath -and -not $ManifestPath) {
+        throw 'InputPath or ManifestPath is required when executing ComfyUI.ps1 directly.'
     }
     $params = @{
         InputPath = $InputPath; OutputPath = $OutputPath; ApiUrl = $ApiUrl; InstanceName = $InstanceName
         PresetName = $PresetName; WorkflowPath = $WorkflowPath; WorkflowMapPath = $WorkflowMapPath
         WorkflowParams = $WorkflowParams; LogPath = $LogPath; DryRun = $DryRun
+        ManifestPath = $ManifestPath; ContinueOnError = $ContinueOnError
     }
     if ($DryRun) { Invoke-IUKComfyUIWorkflow @params }
     else { $null = Invoke-IUKComfyUIWorkflow @params }

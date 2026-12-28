@@ -4,8 +4,8 @@ param(
 
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 
-$guiModule = New-Module -ArgumentList @($Root) -ScriptBlock {
-    param($Root)
+$guiModule = New-Module -ArgumentList @($Root, [bool]$TestMode) -ScriptBlock {
+    param($Root, [bool]$TestMode)
 
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
@@ -72,6 +72,7 @@ function Select-IUKFolderDialog([System.Windows.Forms.IWin32Window]$Owner, [stri
     $state = @{
         Config = $cfg
         Queue = [System.Collections.Generic.List[object]]::new()
+        SuppressQueueSave = [bool]$TestMode
         IsRunning = $false
         CurrentRunner = $null
         CurrentItem = $null
@@ -431,6 +432,7 @@ function Select-IUKFolderDialog([System.Windows.Forms.IWin32Window]$Owner, [stri
     . (Join-Path $guiDir 'BackendStatus.ps1')
     . (Join-Path $guiDir 'QueueView.ps1')
     . (Join-Path $guiDir 'QueueRunner.ps1')
+    $form.Add_FormClosing({ & $saveQueueStateSafe })
 
     # Assemble Form in WinForms reverse-Z docking order
     $form.Controls.Add($outerSplit)
@@ -472,6 +474,18 @@ function Select-IUKFolderDialog([System.Windows.Forms.IWin32Window]$Owner, [stri
     & $refreshMagpie
     & $refreshBackendStatus
     & $updateEnginePanels
+    if (-not $TestMode -and (Test-Path -LiteralPath $queueStatePath -PathType Leaf)) {
+        $state.SuppressQueueSave = $true
+        try {
+            $restored = Restore-IUKQueueState -StatePath $queueStatePath
+            foreach ($it in $restored.Items) { [void]$state.Queue.Add($it) }
+            if ($restored.RecoveredCount -gt 0) {
+                & $showStatusLog '已恢复上次队列' "已恢复上次中断的队列（$($restored.RecoveredCount) 项已重置为待处理，跳过 $($restored.SkippedMissingCount) 项缺失文件）。"
+            }
+        } catch {} finally {
+            $state.SuppressQueueSave = $false
+        }
+    }
     & $refreshQueueUI
 
     $cmbEngine.Add_SelectedIndexChanged({ & $updateEnginePanels })
@@ -555,6 +569,7 @@ function Select-IUKFolderDialog([System.Windows.Forms.IWin32Window]$Owner, [stri
             BottomButtonPanel = $bottomBtnPanel
             ModelManagerButton = $btnModelMgr
             PreviewCommandButton = $btnPreviewCommand
+            ExportReportButton = $btnExportReport
         }
         Actions = @{
             EnqueuePaths = $enqueuePaths

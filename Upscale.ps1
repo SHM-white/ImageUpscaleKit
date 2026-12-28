@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory=$true, Position=0)] [string]$InputPath,
+    [Parameter(Position=0)] [string]$InputPath,
     [string]$OutputPath,
     [ValidateSet('ncnn','magpie','anime4kcpp','comfyui','realcugan')] [string]$Engine,
     [string]$Model,
@@ -28,6 +28,8 @@ param(
     [string]$ComfyWorkflowMap,
     [hashtable]$ComfyParams,
     [string]$ComfyParamsJson,
+    [string]$ComfyManifestPath,
+    [switch]$ContinueOnError,
     [ValidateSet(-1,0,1,2,3)] [int]$NoiseLevel = -1,
     [ValidateRange(0,3)] [int]$SyncGap = 3,
     [string]$LogPath,
@@ -52,7 +54,7 @@ if ($Engine -notin 'ncnn','magpie','anime4kcpp','comfyui','realcugan') {
 $parameterGroups = @(
     @{ Names = 'AcProcessor','AcDevice','AcBatchSize','ExistingOutput'; Engines = 'anime4kcpp' }
     @{ Names = 'MagpieSelectionType','MagpieMode','MagpieFamily','MagpieTier','MagpieEffect','MagpiePreset'; Engines = 'magpie' }
-    @{ Names = 'ComfyEndpoint','ComfyInstance','ComfyPreset','ComfyWorkflow','ComfyWorkflowMap','ComfyParams','ComfyParamsJson'; Engines = 'comfyui' }
+    @{ Names = 'ComfyEndpoint','ComfyInstance','ComfyPreset','ComfyWorkflow','ComfyWorkflowMap','ComfyParams','ComfyParamsJson','ComfyManifestPath','ContinueOnError'; Engines = 'comfyui' }
     @{ Names = 'NoiseLevel','SyncGap'; Engines = 'realcugan' }
     @{ Names = 'Tile','Gpu','Threads','Format','Tta','NoTta','VerboseLog'; Engines = 'ncnn','realcugan' }
     @{ Names = 'Model'; Engines = 'ncnn','anime4kcpp','realcugan' }
@@ -65,6 +67,9 @@ foreach ($group in $parameterGroups) {
             throw "参数 -$name 仅适用于 / Parameter -$name is supported by $($group.Engines -join ', '); selected engine: $Engine."
         }
     }
+}
+if (-not $InputPath -and -not ($Engine -eq 'comfyui' -and $ComfyManifestPath)) {
+    throw 'InputPath is required unless a ComfyUI manifest is provided.'
 }
 if ($Tta -and $NoTta) { throw '参数冲突 / Conflicting parameters: choose either -Tta or -NoTta.' }
 if ($Tile -lt -1) { throw '无效的分块大小 / Invalid -Tile. Use -1 for the default, 0 for auto, or a positive size.' }
@@ -107,7 +112,10 @@ if ($Engine -eq 'magpie') {
     return
 }
 if ($Engine -eq 'comfyui') {
-    $comfyParamsSplat = @{ InputPath = $InputPath; DryRun = $DryRun }
+    $comfyParamsSplat = @{ DryRun = $DryRun }
+    if ($InputPath) { $comfyParamsSplat.InputPath = $InputPath }
+    if ($ComfyManifestPath) { $comfyParamsSplat.ManifestPath = $ComfyManifestPath }
+    if ($ContinueOnError) { $comfyParamsSplat.ContinueOnError = $ContinueOnError }
     if ($OutputPath) { $comfyParamsSplat.OutputPath = $OutputPath }
     if ($LogPath) { $comfyParamsSplat.LogPath = $LogPath }
     if ($ComfyEndpoint) { $comfyParamsSplat.ApiUrl = $ComfyEndpoint }

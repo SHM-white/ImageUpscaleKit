@@ -14,6 +14,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 . (Join-Path $root 'ConfigHelpers.ps1')
+. (Join-Path $root 'src\BenchmarkReport.ps1')
 $TestSetDir = Resolve-IUKFilePath $TestSetDir
 $OutputDir = Resolve-IUKFilePath $OutputDir
 $Backends = @($Backends | Select-Object -Unique)
@@ -436,11 +437,15 @@ $quotedManifestPath = $compManifestPath.Replace("'", "''")
 [void]$md.Add(('> **评测提示** PSNR / SSIM 衡量像素级保真度。评估 Ultimate SD Upscale、SUPIR 等精修方案时，可打开对比器，使用 ROI 查看五官和纹理。命令为 `pwsh -NoProfile -STA -File .\ImageComparator.ps1 -ManifestPath ''{0}''`。' -f $quotedManifestPath))
 $md | Set-Content -LiteralPath $mdPath -Encoding utf8NoBOM
 
-Write-Host "Benchmark finished. Report: $mdPath" -ForegroundColor Green
+$htmlPath = Join-Path $OutputDir 'benchmark_report.html'
+$null = Export-IUKBenchmarkHtmlReport -BackendSummaries $backendSummaries.ToArray() -Records $records.ToArray() -OutputPath $htmlPath -Scale $Scale -GpuSummary $gpuSummary -GeneratedAt (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') -ComparisonManifestPath $compManifestPath
+
+Write-Host "Benchmark finished. Report: $mdPath | HTML: $htmlPath" -ForegroundColor Green
 return [pscustomobject]@{
     OutputDir = $OutputDir
     CsvPath = $csvPath
     ReportPath = $mdPath
+    HtmlReportPath = $htmlPath
     ComparisonManifestPath = $compManifestPath
     BackendSummaries = $backendSummaries.ToArray()
     Records = $records.ToArray()
