@@ -697,6 +697,7 @@ function Show-IUKWatchPreviewDialog([System.Windows.Forms.Form]$Owner, [string]$
     $btnLogAnalyzer = New-TopBtn '日志分析' 80
     $btnQuality = New-TopBtn '画质对比' 80
     $btnManifest = New-TopBtn '任务清单' 80
+    $btnExportPresets = New-TopBtn '预设导出' 80
     $btnConfigValidation = New-TopBtn '配置检查' 80
     $btnBenchmarkDiff = New-TopBtn '基准对比' 80
     $btnWatchPreview = New-TopBtn '监视预览' 80
@@ -706,7 +707,7 @@ function Show-IUKWatchPreviewDialog([System.Windows.Forms.Form]$Owner, [string]$
         $lblEngine, $cmbEngine,
         $lblPreset, $cmbPreset, $btnApplyPreset, $btnSavePreset,
         $btnStart, $btnSetup, $btnModelMgr, $btnTilePlanner,
-        $btnLogAnalyzer, $btnQuality, $btnManifest, $btnConfigValidation, $btnBenchmarkDiff, $btnWatchPreview
+        $btnLogAnalyzer, $btnQuality, $btnManifest, $btnExportPresets, $btnConfigValidation, $btnBenchmarkDiff, $btnWatchPreview
     ))
 
     # --- Bottom Bar (TableLayoutPanel prevents off-screen overflow at any window width/DPI) ---
@@ -1266,6 +1267,28 @@ function Show-IUKWatchPreviewDialog([System.Windows.Forms.Form]$Owner, [string]$
         try { Show-IUKManifestDialog $form $Root }
         catch {
             [void][System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, '任务清单', 'OK', 'Warning')
+        }
+    })
+    $btnExportPresets.Add_Click({
+        $title = $btnExportPresets.Text
+        try {
+            $ErrorActionPreference = 'Stop'
+            $dialog = [System.Windows.Forms.SaveFileDialog]::new()
+            try {
+                $dialog.Title = $title
+                $dialog.Filter = 'Markdown 文件 (*.md)|*.md'
+                $dialog.DefaultExt = 'md'
+                $dialog.FileName = 'presets.md'
+                $dialog.RestoreDirectory = $true
+                if ($dialog.ShowDialog($form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+                & (Join-Path $Root 'Manage-Presets.ps1') -Action list -MdOut $dialog.FileName > $null
+                if (-not $?) { throw '预设列表导出失败。' }
+            } finally {
+                $dialog.Dispose()
+            }
+            [void][System.Windows.Forms.MessageBox]::Show($form, '已导出预设列表。', $title, 'OK', 'Information')
+        } catch {
+            [void][System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, $title, 'OK', 'Warning')
         }
     })
     $btnConfigValidation.Add_Click({
