@@ -7,7 +7,8 @@ param(
     [double]$VramGb = 8,
     [ValidateSet('fp16', 'fp32')][string]$Precision = 'fp16',
     [switch]$Json,
-    [string]$MdOut = ''
+    [string]$MdOut = '',
+    [string]$CsvOut = ''
 )
 
 . (Join-Path $PSScriptRoot 'src/TilePlanner.ps1')
@@ -19,7 +20,7 @@ try {
     exit 1
 }
 
-if ($MdOut -or -not $Json) {
+if ($MdOut -or $CsvOut -or -not $Json) {
     $rows = foreach ($item in $summary.Items) {
         if ($item.Ok) {
             $plan = $item.Plan
@@ -75,6 +76,16 @@ if ($MdOut) {
         $markdownPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($MdOut)
         [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($markdownPath))
         [System.IO.File]::WriteAllLines($markdownPath, [string[]]$markdown, [System.Text.UTF8Encoding]::new($false))
+    } catch {
+        Write-Error -ErrorRecord $_ -ErrorAction Continue
+    }
+}
+
+if ($CsvOut) {
+    try {
+        $csvPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CsvOut)
+        [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($csvPath))
+        $rows | Export-Csv -LiteralPath $CsvOut -NoTypeInformation -Encoding utf8NoBOM -ErrorAction Stop
     } catch {
         Write-Error -ErrorRecord $_ -ErrorAction Continue
     }
