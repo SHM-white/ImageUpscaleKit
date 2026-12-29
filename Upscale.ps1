@@ -36,7 +36,8 @@ param(
     [switch]$DryRun,
     [string]$Preset = '',
     [switch]$AutoTile,
-    [ValidateRange('NonNegative')] [double]$VramGB = 0
+    [ValidateRange('NonNegative')] [double]$VramGB = 0,
+    [switch]$ConfigCheck
 )
 
 $ErrorActionPreference = 'Stop'
@@ -48,7 +49,34 @@ try {
 $Root = $PSScriptRoot
 . (Join-Path $Root 'ConfigHelpers.ps1')
 $ConfigPath = Join-Path $Root 'config.json'
-$Cfg = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+try {
+    $Cfg = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($ConfigCheck) {
+        . (Join-Path $PSScriptRoot 'src\ConfigValidator.ps1')
+        $configValidation = Test-IUKConfigObject -Config $Cfg -BaseDir $PSScriptRoot -CheckFiles
+    }
+} catch {
+    if (-not $ConfigCheck) { throw }
+    Write-Host "Config check failed: $($_.Exception.Message)"
+    exit 1
+}
+
+if ($ConfigCheck) {
+    if ($configValidation.Ok) {
+        Write-Host 'Config check passed.'
+    } else {
+        Write-Host 'Config check failed.'
+    }
+    foreach ($message in $configValidation.Errors) {
+        Write-Host "Error: $message"
+    }
+    foreach ($message in $configValidation.Warnings) {
+        Write-Warning $message -WarningAction Continue
+    }
+    if ($configValidation.Ok) { exit 0 }
+    exit 1
+}
+
 $presetConfig = $null
 if ($Preset) {
     . (Join-Path $Root 'src/PresetProfiles.ps1')

@@ -79,10 +79,12 @@ ComfyUI 需独立安装。GUI 中切换到 `comfyui`，输入已运行实例的 
 
 ```powershell
 .\Upscale.ps1 -DryRun -Engine anime4kcpp -InputPath '.\examples\预览 样图.png' -AcProcessor auto
+.\Upscale.ps1 -ConfigCheck
 pwsh -NoProfile -File .\Validate-KitConfig.ps1 -Json -Strict
 pwsh -NoProfile -File .\examples\Preview-KitDemo.ps1
 ```
 
+- **`-ConfigCheck`** 检查 `config.json` 及配置引用的文件，显示校验结果、错误和警告，然后直接退出。通过时退出码为 `0`，失败时为 `1`。
 - **`-DryRun`** 枚举现有输入，输出 JSON 计划。计划包括配置来源、目标文件、原生参数或 ComfyUI 工作流映射。可以在未安装引擎时使用，运行时才启动程序、建目录或请求服务。
 - **`Validate-KitConfig.ps1`** 检查共享配置、可用的本机配置或模板、版本清单、Magpie 模式、ComfyUI 预设、工作流及映射。报告包含文件、字段、严重级别和问题代码。退出码 `0` 表示通过，`1` 表示有错误，`2` 表示严格模式下仅有警告。用 `pwsh -File` 可独立获取退出码。
 - **`examples/Preview-KitDemo.ps1`** 用仓库自带的样图展示全部引擎和多个预设。可用 `-InputPath` 指定图片或目录，用 `-OutputDirectory` 指定计划中的目标根目录，用 `-ShowJson` 打印完整配置报告和计划。
