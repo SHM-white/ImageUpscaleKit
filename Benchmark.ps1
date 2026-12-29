@@ -8,7 +8,9 @@ param(
     [ValidateSet('auto', 'cpu', 'opencl', 'cuda')] [string]$AcProcessor = 'auto',
     [switch]$IncludeMagpie,
     [string]$ComfyEndpoint = 'http://127.0.0.1:8188',
-    [switch]$EnableLpips
+    [switch]$EnableLpips,
+    [string]$CompareWith = '',
+    [string]$MdOut = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -424,6 +426,9 @@ foreach ($s in $backendSummaries) {
     $note = $note -replace '\|', '\|' -replace '\r\n|\n|\r', ' '
     [void]$md.Add("| $($s.Backend) | $($s.Model) | $($s.Status) | $($s.ColdStartMs) | $($s.WarmAvgMs) | $($s.AvgPsnrY) | $($s.AvgPsnrRgb) | $($s.AvgSsimY) | $note |")
 }
+if ($MdOut -and -not $CompareWith) {
+    $exportMarkdown = $md -join [Environment]::NewLine
+}
 [void]$md.Add("")
 [void]$md.Add("## 二、各类别画质与耗时明细")
 [void]$md.Add("")
@@ -439,6 +444,52 @@ $md | Set-Content -LiteralPath $mdPath -Encoding utf8NoBOM
 
 $htmlPath = Join-Path $OutputDir 'benchmark_report.html'
 $null = Export-IUKBenchmarkHtmlReport -BackendSummaries $backendSummaries.ToArray() -Records $records.ToArray() -OutputPath $htmlPath -Scale $Scale -GpuSummary $gpuSummary -GeneratedAt (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') -ComparisonManifestPath $compManifestPath
+
+if ($CompareWith -or $MdOut) {
+    $markdownEncoding = [System.Text.UTF8Encoding]::new($false)
+}
+if ($CompareWith) {
+    $baselinePath = Resolve-IUKFilePath $CompareWith
+    if (-not (Test-Path -LiteralPath $baselinePath -PathType Leaf)) {
+        throw "Benchmark baseline file not found: $baselinePath"
+    }
+    . (Join-Path $root 'src\BenchmarkDiff.ps1')
+
+    # The results CSV has one row per image. The diff uses one row per backend and scale.
+    $summarizeRows = {
+        param([object[]]$Rows)
+
+        if ($Rows.Count -eq 0 -or $Rows[0].PSObject.Properties['WarmAvgMs']) {
+            return $Rows
+        }
+
+        $successfulRows = $Rows | Where-Object { $_.Status -notin 'Failed', 'Skipped' }
+        foreach ($group in ($successfulRows | Group-Object -Property Backend, Scale)) {
+            $first = $group.Group[0]
+            $rowScale = Get-IUKBenchmarkValue $first 'Scale'
+            [pscustomobject]@{
+                Backend = $first.Backend
+                Scale = if ($rowScale) { $rowScale } else { $Scale }
+                WarmAvgMs = ($group.Group | ForEach-Object { ConvertTo-IUKNullableDouble $_.ElapsedMs } | Measure-Object -Average).Average
+                AvgPsnrY = ($group.Group | ForEach-Object { ConvertTo-IUKNullableDouble $_.PsnrY } | Measure-Object -Average).Average
+            }
+        }
+    }
+
+    $baselineRows = @(& $summarizeRows @(Import-Csv -LiteralPath $baselinePath))
+    $candidateRows = @(& $summarizeRows $records.ToArray())
+    $diff = Compare-IUKBenchmarkRuns -BaselineRows $baselineRows -CandidateRows $candidateRows
+    $exportMarkdown = Format-IUKBenchmarkDiffMarkdown -Diff $diff
+    $diffPath = Join-Path $OutputDir 'benchmark_diff.md'
+    [System.IO.File]::WriteAllText($diffPath, $exportMarkdown, $markdownEncoding)
+    Write-Host "Benchmark diff: Improved $($diff.ImprovedCount) | Regressed $($diff.RegressedCount) | Markdown: $diffPath"
+}
+
+if ($MdOut) {
+    $markdownOutputPath = Resolve-IUKFilePath $MdOut
+    [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($markdownOutputPath))
+    [System.IO.File]::WriteAllText($markdownOutputPath, $exportMarkdown, $markdownEncoding)
+}
 
 Write-Host "Benchmark finished. Report: $mdPath | HTML: $htmlPath" -ForegroundColor Green
 return [pscustomobject]@{

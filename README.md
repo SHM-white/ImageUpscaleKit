@@ -95,6 +95,9 @@ pwsh -NoProfile -File .\examples\Preview-KitDemo.ps1
 | Benchmark | `& .\Benchmark.ps1 -Scale 2 -Backends anime4kcpp,realcugan,ncnn`。输出 CSV、Markdown、对比清单和每次尝试的日志。Magpie 需显式传入 `-IncludeMagpie` |
 | ModelManager | GUI 的「权重/模型管理」入口，或在 PowerShell 7 中 `. .\ModelManager.ps1` 后使用 `Get-IUKModelStatus` / `Install-IUKModel`。有固定 SHA-256 的模型校验通过后才安装，需手动下载的条目展示来源和许可 |
 
+- `-CompareWith <path>` 指定同倍率上次评测的 `benchmark_results.csv`，在控制台显示改善和退化数量，并在输出目录保存 `benchmark_diff.md`。
+- `-MdOut <path>` 将差异报告另存至指定路径。未指定 `-CompareWith` 时，保存本次评测的后端汇总表。缺少的父目录会自动创建，文件使用 UTF-8 无 BOM。
+
 ```powershell
 pwsh -NoProfile -STA -File .\ImageComparator.ps1 -ManifestPath '.\temp\比较 2x\comparison_manifest.json'
 . .\ModelManager.ps1
