@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory)]
     [string]$Path,
 
-    [string]$MdOut,
+    [string]$MdOut = '',
     [switch]$Json,
     [double]$MaxFailureRatePct = 100.0
 )
@@ -18,7 +18,7 @@ $summary = Get-IUKRunLogSummary -Entries $entries
 if (-not $Json -or $MdOut) {
     $markdown = Format-IUKRunLogMarkdown -Summary $summary
     if ($MdOut) {
-        Set-Content -LiteralPath $MdOut -Value $markdown -Encoding utf8 -ErrorAction Stop
+        Set-Content -LiteralPath $MdOut -Value $markdown -Encoding utf8NoBOM -ErrorAction Stop
     }
 }
 
