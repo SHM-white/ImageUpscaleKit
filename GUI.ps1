@@ -42,6 +42,49 @@ function Select-IUKImagesDialog([System.Windows.Forms.IWin32Window]$Owner, [stri
     return @()
 }
 
+function Read-IUKPresetName([System.Windows.Forms.Form]$Owner) {
+    $dialog = [System.Windows.Forms.Form]::new()
+    try {
+        $dialog.Text = '存为预设'
+        $dialog.Font = $Owner.Font
+        $dialog.StartPosition = 'CenterParent'
+        $dialog.FormBorderStyle = 'FixedDialog'
+        $dialog.MinimizeBox = $false
+        $dialog.MaximizeBox = $false
+        $dialog.ShowInTaskbar = $false
+        $dialog.ClientSize = [System.Drawing.Size]::new(340, 112)
+
+        $label = [System.Windows.Forms.Label]::new()
+        $label.Text = '预设名称（英文字母、数字、下划线或连字符）'
+        $label.AutoSize = $true
+        $label.Location = [System.Drawing.Point]::new(12, 12)
+
+        $nameBox = [System.Windows.Forms.TextBox]::new()
+        $nameBox.Location = [System.Drawing.Point]::new(12, 38)
+        $nameBox.Width = 316
+
+        $save = [System.Windows.Forms.Button]::new()
+        $save.Text = '保存'
+        $save.Location = [System.Drawing.Point]::new(172, 74)
+        $save.DialogResult = 'OK'
+        $save.Enabled = $false
+        $nameBox.Add_TextChanged({
+            $save.Enabled = $nameBox.Text.Trim() -cmatch '\A[A-Za-z0-9_-]+\z'
+        }.GetNewClosure())
+
+        $cancel = [System.Windows.Forms.Button]::new()
+        $cancel.Text = '取消'
+        $cancel.Location = [System.Drawing.Point]::new(253, 74)
+        $cancel.DialogResult = 'Cancel'
+        $dialog.AcceptButton = $save
+        $dialog.CancelButton = $cancel
+        $dialog.Controls.AddRange(@($label, $nameBox, $save, $cancel))
+        if ($dialog.ShowDialog($Owner) -eq 'OK') { return $nameBox.Text.Trim() }
+    } finally {
+        $dialog.Dispose()
+    }
+}
+
 function Select-IUKFolderDialog([System.Windows.Forms.IWin32Window]$Owner, [string]$Initial = '') {
     $d = [System.Windows.Forms.FolderBrowserDialog]::new()
     $d.ShowNewFolderButton = $true
@@ -605,6 +648,7 @@ function Show-IUKBenchmarkDiffDialog([System.Windows.Forms.Form]$Owner, [string]
     $cmbPreset.Margin = [System.Windows.Forms.Padding]::new(2, 5, 8, 2)
 
     $btnApplyPreset = New-TopBtn '应用方案' 78
+    $btnSavePreset = New-TopBtn '存为预设' 78
     $btnStart = New-TopBtn '开始处理' 106
     $btnStart.BackColor = [System.Drawing.Color]::FromArgb(30, 120, 215)
     $btnStart.ForeColor = [System.Drawing.Color]::White
@@ -624,7 +668,7 @@ function Show-IUKBenchmarkDiffDialog([System.Windows.Forms.Form]$Owner, [string]
     $topBar.Controls.AddRange(@(
         $btnImportFiles, $btnImportDir, $btnClearQueue,
         $lblEngine, $cmbEngine,
-        $lblPreset, $cmbPreset, $btnApplyPreset,
+        $lblPreset, $cmbPreset, $btnApplyPreset, $btnSavePreset,
         $btnStart, $btnSetup, $btnModelMgr, $btnTilePlanner,
         $btnLogAnalyzer, $btnQuality, $btnManifest, $btnConfigValidation, $btnBenchmarkDiff
     ))
@@ -851,9 +895,16 @@ function Show-IUKBenchmarkDiffDialog([System.Windows.Forms.Form]$Owner, [string]
         }
     }
 
-    $state.Presets = @(Get-IUKQuickPresets $Root)
-    foreach ($preset in $state.Presets) { [void]$cmbPreset.Items.Add($preset.Label) }
-    if ($cmbPreset.Items.Count -gt 0) { $cmbPreset.SelectedIndex = 0 }
+    $refreshPresets = {
+        param([string]$SelectLabel)
+        $state.Presets = @(Get-IUKQuickPresets $Root)
+        $cmbPreset.Items.Clear()
+        foreach ($preset in $state.Presets) { [void]$cmbPreset.Items.Add($preset.Label) }
+        if ($cmbPreset.Items.Count -gt 0) {
+            $cmbPreset.SelectedIndex = [Math]::Max(0, $cmbPreset.Items.IndexOf($SelectLabel))
+        }
+    }
+    & $refreshPresets ''
 
     # Collapsible Advanced Toggle & Group (Collapsed by default)
     $btnAdvToggle = [System.Windows.Forms.Button]::new()
@@ -963,8 +1014,82 @@ function Show-IUKBenchmarkDiffDialog([System.Windows.Forms.Form]$Owner, [string]
     }
     & $refreshQueueUI
 
+    $capturePresetConfig = {
+        $engine = $cmbEngine.Text
+        $engineConfig = $state.Config.$engine
+        $settings = switch ($engine) {
+            'anime4kcpp' {
+                @{
+                    model = $cmbAcModel.Text
+                    scale = 2
+                    format = 'png'
+                    processor = $cmbAcProc.Text
+                    device = [int]$numAcDev.Value
+                    batch_size = [int]$numAcBatch.Value
+                    existing_output = $existKeys[$cmbExist.SelectedIndex]
+                }
+            }
+            'ncnn' {
+                @{
+                    model = $cmbNcnnModel.Text
+                    scale = $cmbNcnnScale.Text
+                    tile = $txtNcnnTile.Text.Trim()
+                    gpu = $txtNcnnGpu.Text.Trim()
+                    threads = $txtNcnnThreads.Text.Trim()
+                    tta = $chkNcnnTta.Checked
+                }
+            }
+            'magpie' {
+                @{
+                    selection_type = $cmbMagType.Text
+                    target_scale = $cmbMagScale.Text
+                    mode = if ($cmbMagType.Text -eq 'mode') { $cmbMagMode.Text } else { '' }
+                    family = if ($cmbMagType.Text -eq 'family') { $cmbMagMode.Text } else { '' }
+                    tier = $cmbMagTier.Text
+                    raw_effect = $cmbMagRaw.Text
+                }
+            }
+            'realcugan' {
+                $panel = $state.PluginPanels['realcugan'].Context
+                if (-not $panel) { throw 'Real-CUGAN 设置面板不可用。' }
+                $realCuganSettings = @{
+                    model = $panel.CmbModel.Text
+                    scale = $panel.CmbScale.Text
+                    noise_level = $panel.CmbNoise.Text
+                }
+                if ($panel.TxtTile) { $realCuganSettings.tile = $panel.TxtTile.Text.Trim() }
+                elseif ($null -ne $engineConfig.tile) { $realCuganSettings.tile = $engineConfig.tile }
+                if ($panel.CmbFormat) { $realCuganSettings.format = $panel.CmbFormat.Text }
+                $realCuganSettings
+            }
+            default { throw '当前引擎暂不支持保存为预设。' }
+        }
+        if (-not $settings.format -and $engineConfig.format) { $settings.format = $engineConfig.format }
+        return @{ engine = $engine; $engine = $settings }
+    }
+
     $cmbEngine.Add_SelectedIndexChanged({ & $updateEnginePanels })
     $btnApplyPreset.Add_Click($applyPreset)
+    $btnSavePreset.Add_Click({
+        try {
+            $ErrorActionPreference = 'Stop'
+            $presetName = Read-IUKPresetName $form
+            if (-not $presetName) { return }
+            $presetConfig = & $capturePresetConfig
+
+            . (Join-Path $Root 'src\PresetProfiles.ps1')
+            $storePath = Join-Path $Root 'presets.json'
+            $presets = Get-IUKPresetStore -StorePath $storePath
+            if ($presets.Keys -contains $presetName) {
+                throw '该预设名称已存在，请使用其他名称。'
+            }
+            [void](Save-IUKPreset -StorePath $storePath -Name $presetName -Config $presetConfig)
+            & $refreshPresets "[Preset] $presetName"
+            [void][System.Windows.Forms.MessageBox]::Show($form, "已保存预设：$presetName", '存为预设', 'OK', 'Information')
+        } catch {
+            [void][System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, '存为预设', 'OK', 'Warning')
+        }
+    })
     $btnTilePlanner.Add_Click({
         try {
             $initialScale = if ($cmbEngine.Text -eq 'ncnn') { $cmbNcnnScale.Text } else { '2' }
@@ -1087,6 +1212,7 @@ function Show-IUKBenchmarkDiffDialog([System.Windows.Forms.Form]$Owner, [string]
             ManifestButton = $btnManifest
             ConfigValidationButton = $btnConfigValidation
             BenchmarkDiffButton = $btnBenchmarkDiff
+            SavePresetButton = $btnSavePreset
             PreviewCommandButton = $btnPreviewCommand
             ExportReportButton = $btnExportReport
         }
