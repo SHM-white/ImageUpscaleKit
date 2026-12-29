@@ -222,7 +222,8 @@ function Show-IUKPathToolDialog(
     [switch]$AllowFolders,
     [string]$ActionText,
     [string]$Instructions,
-    [scriptblock]$RunTool
+    [scriptblock]$RunTool,
+    [string[]]$InitialPaths = @()
 ) {
     $dialog = [System.Windows.Forms.Form]::new()
     try {
@@ -281,6 +282,7 @@ function Show-IUKPathToolDialog(
 
             $inputBox = [System.Windows.Forms.TextBox]::new()
             $inputBox.Dock = 'Fill'
+            if ($row -lt $InitialPaths.Count) { $inputBox.Text = $InitialPaths[$row] }
             $grid.Controls.Add($inputBox, 1, $row)
 
             $fileButton = [System.Windows.Forms.Button]::new()
@@ -449,6 +451,54 @@ function Show-IUKManifestDialog([System.Windows.Forms.Form]$Owner, [string]$KitR
         }
 }
 
+function Show-IUKConfigValidationDialog([System.Windows.Forms.Form]$Owner, [string]$KitRoot) {
+    $ErrorActionPreference = 'Stop'
+    $validatorScript = Join-Path $KitRoot 'src\ConfigValidator.ps1'
+    if (-not (Test-Path -LiteralPath $validatorScript -PathType Leaf)) { throw '未找到 ConfigValidator.ps1。' }
+    . $validatorScript
+
+    $kitConfigPath = [System.IO.Path]::GetFullPath((Join-Path $KitRoot 'config.json'))
+    Show-IUKPathToolDialog -Owner $Owner -Title '配置检查' -PathLabels @('JSON 配置') `
+        -FileFilter 'JSON 配置|*.json' -InitialPaths @($kitConfigPath) -ActionText '开始检查' `
+        -Instructions '默认检查当前配置（含 config.local.json，如存在）。也可选择其他 JSON 配置文件。' -RunTool {
+            param([System.IO.FileSystemInfo[]]$Paths)
+            if ($Paths[0] -isnot [System.IO.FileInfo]) { throw '请选择 JSON 配置文件。' }
+            $configPath = $Paths[0].FullName
+            "配置文件：$configPath"
+            try {
+                if ($configPath -eq $kitConfigPath) {
+                    $localConfigPath = Join-Path $KitRoot 'config.local.json'
+                    if (Test-Path -LiteralPath $localConfigPath -PathType Leaf) {
+                        "本地覆盖：$localConfigPath"
+                    }
+                    $cfg = Get-IUKConfig -Root $KitRoot
+                } else {
+                    $cfg = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable -NoEnumerate
+                    if ($cfg -isnot [System.Collections.IDictionary]) { throw 'JSON 配置的根节点必须是对象。' }
+                }
+                $validation = Test-IUKConfigObject -Config $cfg -BaseDir $KitRoot -CheckFiles
+            } catch {
+                '检查结果：未通过'
+                ''
+                "错误：$($_.Exception.Message)"
+                return
+            }
+
+            $status = if ($validation.Ok) { '通过' } else { '未通过' }
+            "检查结果：$status（$($validation.Errors.Count) 个错误，$($validation.Warnings.Count) 个警告）"
+            if ($validation.Errors.Count) {
+                ''
+                '验证错误'
+                $validation.Errors
+            }
+            if ($validation.Warnings.Count) {
+                ''
+                '警告'
+                $validation.Warnings
+            }
+        }
+}
+
     $allCfg = Get-IUKConfig -Root $Root
     $cfg = Load-IUKGuiConfig $allCfg
 
@@ -545,12 +595,13 @@ function Show-IUKManifestDialog([System.Windows.Forms.Form]$Owner, [string]$KitR
     $btnLogAnalyzer = New-TopBtn '日志分析' 80
     $btnQuality = New-TopBtn '画质对比' 80
     $btnManifest = New-TopBtn '任务清单' 80
+    $btnConfigValidation = New-TopBtn '配置检查' 80
 
     $topBar.Controls.AddRange(@(
         $btnImportFiles, $btnImportDir, $btnClearQueue,
         $lblEngine, $cmbEngine,
         $lblPreset, $cmbPreset, $btnApplyPreset,
-        $btnStart, $btnSetup, $btnModelMgr, $btnTilePlanner, $btnLogAnalyzer, $btnQuality, $btnManifest
+        $btnStart, $btnSetup, $btnModelMgr, $btnTilePlanner, $btnLogAnalyzer, $btnQuality, $btnManifest, $btnConfigValidation
     ))
 
     # --- Bottom Bar (TableLayoutPanel prevents off-screen overflow at any window width/DPI) ---
@@ -915,6 +966,12 @@ function Show-IUKManifestDialog([System.Windows.Forms.Form]$Owner, [string]$KitR
             [void][System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, '任务清单', 'OK', 'Warning')
         }
     })
+    $btnConfigValidation.Add_Click({
+        try { Show-IUKConfigValidationDialog $form $Root }
+        catch {
+            [void][System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, '配置检查', 'OK', 'Warning')
+        }
+    })
     $chkAutoOut.Add_CheckedChanged({ & $updateEnginePanels })
     $btnBrowseOut.Add_Click({
         $d = Select-IUKFolderDialog $form $txtOutDir.Text
@@ -997,6 +1054,7 @@ function Show-IUKManifestDialog([System.Windows.Forms.Form]$Owner, [string]$KitR
             LogAnalyzerButton = $btnLogAnalyzer
             QualityButton = $btnQuality
             ManifestButton = $btnManifest
+            ConfigValidationButton = $btnConfigValidation
             PreviewCommandButton = $btnPreviewCommand
             ExportReportButton = $btnExportReport
         }
