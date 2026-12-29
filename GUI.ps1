@@ -54,6 +54,166 @@ function Select-IUKFolderDialog([System.Windows.Forms.IWin32Window]$Owner, [stri
     return $null
 }
 
+function Show-IUKTilePlannerDialog(
+    [System.Windows.Forms.Form]$Owner,
+    [string]$KitRoot,
+    [string]$InitialEngine,
+    [string]$InitialScale
+) {
+    $ErrorActionPreference = 'Stop'
+    $plannerScript = Join-Path $KitRoot 'src\TilePlanner.ps1'
+    if (-not (Test-Path -LiteralPath $plannerScript -PathType Leaf)) { throw '未找到 TilePlanner.ps1。' }
+    . $plannerScript
+    if (-not (Get-Command 'Get-IUKUpscalePlan' -CommandType Function -ErrorAction SilentlyContinue)) {
+        throw 'TilePlanner.ps1 缺少分块估算功能。'
+    }
+
+    $dialog = [System.Windows.Forms.Form]::new()
+    try {
+        $dialog.Text = 'VRAM 分块估算'
+        $dialog.ClientSize = [System.Drawing.Size]::new(360, 305)
+        $dialog.FormBorderStyle = 'FixedDialog'
+        $dialog.StartPosition = 'CenterParent'
+        $dialog.MinimizeBox = $false
+        $dialog.MaximizeBox = $false
+        $dialog.ShowInTaskbar = $false
+        $dialog.Font = $Owner.Font
+
+        $grid = [System.Windows.Forms.TableLayoutPanel]::new()
+        $grid.Dock = 'Fill'
+        $grid.Padding = [System.Windows.Forms.Padding]::new(12)
+        $grid.ColumnCount = 2
+        $grid.RowCount = 7
+        [void]$grid.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new('Percent', 48))
+        [void]$grid.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new('Percent', 52))
+        $dialog.Controls.Add($grid)
+
+        $engineInput = [System.Windows.Forms.ComboBox]::new()
+        $engineInput.DropDownStyle = 'DropDownList'
+        $engineInput.Items.AddRange(@('ncnn', 'anime4kcpp', 'realcugan', 'comfyui'))
+        $engineInput.SelectedItem = if ($engineInput.Items.Contains($InitialEngine)) { $InitialEngine } else { 'ncnn' }
+
+        $widthInput = [System.Windows.Forms.NumericUpDown]::new()
+        $heightInput = [System.Windows.Forms.NumericUpDown]::new()
+        foreach ($dimensionInput in @($widthInput, $heightInput)) {
+            $dimensionInput.Minimum = 1
+            $dimensionInput.Maximum = 100000
+        }
+        $widthInput.Value = 1920
+        $heightInput.Value = 1080
+
+        $scaleInput = [System.Windows.Forms.ComboBox]::new()
+        $scaleInput.DropDownStyle = 'DropDownList'
+        $scaleInput.Items.AddRange(@('2', '3', '4'))
+        $scaleInput.SelectedItem = if ($scaleInput.Items.Contains($InitialScale)) { $InitialScale } else { '2' }
+        $vramInput = [System.Windows.Forms.NumericUpDown]::new()
+        $vramInput.Minimum = 0.25
+        $vramInput.Maximum = 1024
+        $vramInput.DecimalPlaces = 2
+        $vramInput.Increment = 0.25
+        $vramInput.Value = 8
+
+        $labels = @('处理引擎', '原图宽度（像素）', '原图高度（像素）', '放大倍率', '显存容量（GB）')
+        $inputs = @($engineInput, $widthInput, $heightInput, $scaleInput, $vramInput)
+        for ($row = 0; $row -lt $inputs.Count; $row++) {
+            [void]$grid.RowStyles.Add([System.Windows.Forms.RowStyle]::new('AutoSize'))
+            $label = [System.Windows.Forms.Label]::new()
+            $label.Text = $labels[$row]
+            $label.AutoSize = $true
+            $label.Anchor = 'Left'
+            $grid.Controls.Add($label, 0, $row)
+            $inputs[$row].Dock = 'Fill'
+            $grid.Controls.Add($inputs[$row], 1, $row)
+        }
+
+        $estimateButton = [System.Windows.Forms.Button]::new()
+        $estimateButton.Text = '计算'
+        $estimateButton.AutoSize = $true
+        [void]$grid.RowStyles.Add([System.Windows.Forms.RowStyle]::new('AutoSize'))
+        $grid.Controls.Add($estimateButton, 1, 5)
+        $dialog.AcceptButton = $estimateButton
+
+        $result = [System.Windows.Forms.TextBox]::new()
+        $result.Multiline = $true
+        $result.ReadOnly = $true
+        $result.ScrollBars = 'Vertical'
+        $result.Dock = 'Fill'
+        [void]$grid.RowStyles.Add([System.Windows.Forms.RowStyle]::new('Percent', 100))
+        $grid.Controls.Add($result, 0, 6)
+        $grid.SetColumnSpan($result, 2)
+
+        $updateEstimate = {
+            try {
+                $plan = Get-IUKUpscalePlan -Width ([int]$widthInput.Value) -Height ([int]$heightInput.Value) `
+                    -Engine $engineInput.Text -Scale ([int]$scaleInput.Text) -VramGb ([double]$vramInput.Value)
+                $tile = if ($plan.RecommendedTile -gt 0) { "$($plan.RecommendedTile) 像素" } else { '无需分块' }
+                $overlap = if ($plan.RecommendedTile -gt 0) { '规划器未提供建议值' } else { '无需重叠' }
+                $lines = @(
+                    "建议分块大小：$tile"
+                    "分块重叠：$overlap"
+                    ('估算峰值显存：{0:N0} MB（预算 {1:N0} MB）' -f $plan.EstimatedPeakMb, $plan.VramBudgetMb)
+                )
+                if ($plan.Warning) { $lines += $plan.Warning }
+                $result.Lines = $lines
+            } catch {
+                $result.Text = "无法完成估算。$($_.Exception.Message)"
+            }
+        }
+        $estimateButton.Add_Click($updateEstimate)
+        $dialog.Add_Shown($updateEstimate)
+        [void]$dialog.ShowDialog($Owner)
+    } finally {
+        $dialog.Dispose()
+    }
+}
+
+function Show-IUKLogAnalysisDialog([System.Windows.Forms.Form]$Owner, [string]$KitRoot) {
+    $ErrorActionPreference = 'Stop'
+    $analyzerScript = Join-Path $KitRoot 'src\LogAnalyzer.ps1'
+    if (-not (Test-Path -LiteralPath $analyzerScript -PathType Leaf)) { throw '未找到 LogAnalyzer.ps1。' }
+    . $analyzerScript
+    if (-not (Get-Command 'Import-IUKRunLogEntries' -CommandType Function -ErrorAction SilentlyContinue) -or
+        -not (Get-Command 'Get-IUKRunLogSummary' -CommandType Function -ErrorAction SilentlyContinue)) {
+        throw 'LogAnalyzer.ps1 缺少日志导入或汇总功能。'
+    }
+
+    $logDir = Join-Path $KitRoot 'logs'
+    $files = @(if (Test-Path -LiteralPath $logDir -PathType Container) {
+        Get-ChildItem -LiteralPath $logDir -File -Recurse | Where-Object Extension -in '.csv', '.json'
+    })
+    if ($files.Count -eq 0) {
+        [void][System.Windows.Forms.MessageBox]::Show($Owner, "未找到 CSV 或 JSON 运行日志。`r`n$logDir", '日志分析')
+        return
+    }
+
+    $unreadable = [System.Collections.Generic.List[string]]::new()
+    $entries = @(foreach ($file in $files) {
+        try { Import-IUKRunLogEntries -Path $file.FullName }
+        catch { $unreadable.Add($file.Name) }
+    })
+    $summary = Get-IUKRunLogSummary -Entries $entries
+    $lines = @(
+        "日志目录：$logDir"
+        ('已读取 {0}/{1} 个文件，共 {2} 条记录' -f ($files.Count - $unreadable.Count), $files.Count, $summary.Total)
+        ('成功 {0}    失败 {1}    跳过 {2}' -f $summary.Succeeded, $summary.Failed, $summary.Skipped)
+        ('处理耗时：P50 {0:N0} ms    P95 {1:N0} ms' -f $summary.P50DurationMs, $summary.P95DurationMs)
+        ''
+        '主要失败类别'
+    )
+    $categories = @($summary.FailureTaxonomy.GetEnumerator() |
+        Sort-Object -Property @{ Expression = 'Value'; Descending = $true }, Key |
+        Select-Object -First 5)
+    if ($categories.Count) {
+        foreach ($category in $categories) { $lines += ('  {0}：{1}' -f $category.Key, $category.Value) }
+    } else {
+        $lines += '  无'
+    }
+    if ($unreadable.Count) {
+        $lines += '', ('无法读取 {0} 个文件，例如 {1}。' -f $unreadable.Count, $unreadable[0])
+    }
+    [void][System.Windows.Forms.MessageBox]::Show($Owner, ($lines -join "`r`n"), '日志分析', 'OK', 'Information')
+}
+
     $allCfg = Get-IUKConfig -Root $Root
     $cfg = Load-IUKGuiConfig $allCfg
 
@@ -146,12 +306,14 @@ function Select-IUKFolderDialog([System.Windows.Forms.IWin32Window]$Owner, [stri
     $btnSetup = New-TopBtn '安装/修复后端' 110
     $btnModelMgr = New-TopBtn '权重/模型管理' 112
     $btnModelMgr.Visible = $Script:IUKHasModelManager
+    $btnTilePlanner = New-TopBtn 'VRAM 分块估算' 116
+    $btnLogAnalyzer = New-TopBtn '日志分析' 80
 
     $topBar.Controls.AddRange(@(
         $btnImportFiles, $btnImportDir, $btnClearQueue,
         $lblEngine, $cmbEngine,
         $lblPreset, $cmbPreset, $btnApplyPreset,
-        $btnStart, $btnSetup, $btnModelMgr
+        $btnStart, $btnSetup, $btnModelMgr, $btnTilePlanner, $btnLogAnalyzer
     ))
 
     # --- Bottom Bar (TableLayoutPanel prevents off-screen overflow at any window width/DPI) ---
@@ -490,6 +652,20 @@ function Select-IUKFolderDialog([System.Windows.Forms.IWin32Window]$Owner, [stri
 
     $cmbEngine.Add_SelectedIndexChanged({ & $updateEnginePanels })
     $btnApplyPreset.Add_Click($applyPreset)
+    $btnTilePlanner.Add_Click({
+        try {
+            $initialScale = if ($cmbEngine.Text -eq 'ncnn') { $cmbNcnnScale.Text } else { '2' }
+            Show-IUKTilePlannerDialog $form $Root $cmbEngine.Text $initialScale
+        } catch {
+            [void][System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, 'VRAM 分块估算', 'OK', 'Warning')
+        }
+    })
+    $btnLogAnalyzer.Add_Click({
+        try { Show-IUKLogAnalysisDialog $form $Root }
+        catch {
+            [void][System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, '日志分析', 'OK', 'Warning')
+        }
+    })
     $chkAutoOut.Add_CheckedChanged({ & $updateEnginePanels })
     $btnBrowseOut.Add_Click({
         $d = Select-IUKFolderDialog $form $txtOutDir.Text
@@ -568,6 +744,8 @@ function Select-IUKFolderDialog([System.Windows.Forms.IWin32Window]$Owner, [stri
             BottomBarTable = $bottomGrid
             BottomButtonPanel = $bottomBtnPanel
             ModelManagerButton = $btnModelMgr
+            TilePlannerButton = $btnTilePlanner
+            LogAnalyzerButton = $btnLogAnalyzer
             PreviewCommandButton = $btnPreviewCommand
             ExportReportButton = $btnExportReport
         }

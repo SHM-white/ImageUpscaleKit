@@ -29,6 +29,50 @@ function Get-IUKQuickPresets([string]$KitRoot) {
             })
         }
     }
+
+    $profileScript = Join-Path $KitRoot 'src\PresetProfiles.ps1'
+    if (Test-Path -LiteralPath $profileScript -PathType Leaf) {
+        try {
+            $ErrorActionPreference = 'Stop'
+            . $profileScript
+            if (Get-Command 'Get-IUKPresetStore' -CommandType Function -ErrorAction SilentlyContinue) {
+                $store = Get-IUKPresetStore -StorePath (Join-Path $KitRoot 'presets.json')
+                foreach ($profile in $store.Values) {
+                    $config = $profile.Config
+                    $engine = [string]$config['engine']
+                    $settings = switch ($engine) {
+                        'anime4kcpp' { $config['anime4kcpp'] }
+                        'ncnn' { $config['ncnn'] }
+                        'realcugan' {
+                            if ($Script:IUKHasRealCugan) { $config['realcugan'] ?? $config['ncnn'] }
+                        }
+                        'magpie' { $config['magpie'] }
+                    }
+                    if ($null -eq $settings) { continue }
+
+                    $model = [string]$settings['model']
+                    if ($engine -eq 'realcugan' -and -not $model -and $settings['model_dir']) {
+                        $model = Split-Path -Leaf ([string]$settings['model_dir'])
+                    }
+                    $scale = if ($engine -eq 'magpie') { $settings['target_scale'] } else { $settings['scale'] }
+                    [void]$presets.Add([pscustomobject]@{
+                        Label = "[Preset] $($profile.Name)"
+                        Engine = $engine
+                        Model = $model
+                        Scale = [string]$scale
+                        NoiseLevel = [string]$settings['noise_level']
+                        SelectionType = [string]$settings['selection_type']
+                        Family = [string]$settings['family']
+                        Mode = [string]$settings['mode']
+                        Tier = [string]$settings['tier']
+                        ProfileSettings = $settings
+                    })
+                }
+            }
+        } catch {
+            Write-Verbose "Could not load quick preset profiles: $($_.Exception.Message)"
+        }
+    }
     return $presets.ToArray()
 }
 
@@ -142,16 +186,35 @@ $applyPreset = {
     if ($cmbEngine.Items.Contains($p.Engine)) {
         $cmbEngine.SelectedItem = $p.Engine
     }
-    if ($p.Engine -eq 'anime4kcpp' -and $p.Model -and $cmbAcModel.Items.Contains($p.Model)) {
-        $cmbAcModel.SelectedItem = $p.Model
+    $settings = $p.PSObject.Properties['ProfileSettings']?.Value
+    if ($p.Engine -eq 'anime4kcpp') {
+        if ($p.Model -and $cmbAcModel.Items.Contains($p.Model)) { $cmbAcModel.SelectedItem = $p.Model }
+        if ($null -ne $settings) {
+            $processor = [string]$settings['processor']
+            if ($cmbAcProc.Items.Contains($processor)) { $cmbAcProc.SelectedItem = $processor }
+            if ($null -ne $settings['device']) {
+                $numAcDev.Value = [Math]::Clamp([decimal]$settings['device'], $numAcDev.Minimum, $numAcDev.Maximum)
+            }
+            if ($null -ne $settings['batch_size']) {
+                $numAcBatch.Value = [Math]::Clamp([decimal]$settings['batch_size'], $numAcBatch.Minimum, $numAcBatch.Maximum)
+            }
+            $existingIndex = [Array]::IndexOf($existKeys, [string]$settings['existing_output'])
+            if ($existingIndex -ge 0) { $cmbExist.SelectedIndex = $existingIndex }
+        }
     } elseif ($p.Engine -eq 'ncnn') {
         if ($p.Model -and $cmbNcnnModel.Items.Contains($p.Model)) { $cmbNcnnModel.SelectedItem = $p.Model }
         if ($p.Scale -and $cmbNcnnScale.Items.Contains($p.Scale)) { $cmbNcnnScale.SelectedItem = $p.Scale }
+        if ($null -ne $settings) {
+            if ($null -ne $settings['tile']) { $txtNcnnTile.Text = [string]$settings['tile'] }
+            if ($null -ne $settings['gpu']) { $txtNcnnGpu.Text = [string]$settings['gpu'] }
+            if ($null -ne $settings['threads']) { $txtNcnnThreads.Text = [string]$settings['threads'] }
+            if ($null -ne $settings['tta']) { $chkNcnnTta.Checked = [bool]$settings['tta'] }
+        }
     } elseif ($p.Engine -eq 'realcugan' -and $state.PluginPanels.ContainsKey('realcugan')) {
         $panel = $state.PluginPanels['realcugan'].Context
-        $panel.CmbModel.SelectedItem = $p.Model
-        $panel.CmbScale.SelectedItem = $p.Scale
-        $panel.CmbNoise.SelectedItem = $p.NoiseLevel
+        if ($p.Model -and $panel.CmbModel.Items.Contains($p.Model)) { $panel.CmbModel.SelectedItem = $p.Model }
+        if ($p.Scale -and $panel.CmbScale.Items.Contains($p.Scale)) { $panel.CmbScale.SelectedItem = $p.Scale }
+        if ($p.NoiseLevel -and $panel.CmbNoise.Items.Contains($p.NoiseLevel)) { $panel.CmbNoise.SelectedItem = $p.NoiseLevel }
     } elseif ($p.Engine -eq 'magpie') {
         if ($p.SelectionType) { $cmbMagType.SelectedItem = $p.SelectionType }
         & $refreshMagpie
@@ -159,7 +222,12 @@ $applyPreset = {
         if ($target -and $cmbMagMode.Items.Contains($target)) { $cmbMagMode.SelectedItem = $target }
         & $refreshMagpieTiers
         if ($p.Tier -and $cmbMagTier.Items.Contains($p.Tier)) { $cmbMagTier.SelectedItem = $p.Tier }
-        $cmbMagScale.SelectedItem = $p.Scale ?? 'auto'
+        if ($null -ne $settings -and $cmbMagType.Text -eq 'effect') {
+            $effect = [string]$settings['raw_effect']
+            if ($cmbMagRaw.Items.Contains($effect)) { $cmbMagRaw.SelectedItem = $effect }
+        }
+        $scale = if ($p.Scale) { $p.Scale } else { 'auto' }
+        if ($cmbMagScale.Items.Contains($scale)) { $cmbMagScale.SelectedItem = $scale }
         & $updateMagpiePreview
     } elseif ($p.Engine -eq 'comfyui' -and $state.PluginPanels.ContainsKey('comfyui')) {
         if ($p.ComfyPreset -and $state.PluginPanels['comfyui'].SelectPreset) {
