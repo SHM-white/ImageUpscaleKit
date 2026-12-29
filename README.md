@@ -145,7 +145,7 @@ ImageUpscaleKit/
 
 - `.\Plan-Upscale.ps1 -Path <image> -MdOut <path>` 保存批量放大计划和逐图建议。 也可使用 `-CsvOut <path>` 导出 UTF-8 CSV。
 - `.\Evaluate-Quality.ps1 -ReferenceDir <dir> -UpscaledDir <dir> -MdOut <path>` 保存质量评估报告。
-- `.\Run-JobManifest.ps1 -ManifestPath <file> -MdOut <path>` 保存任务统计和错误信息。
+- `.\Run-JobManifest.ps1 -ManifestPath <file> -MdOut <path>` 保存任务统计和错误信息。可用 `-CsvOut <path>` 导出逐任务 CSV。
 - `.\Manage-Presets.ps1 -Action list -MdOut <path>` 保存预设列表。可用 `-Action show -Name <name>` 保存单个预设的详情。
 - `.\Manage-Presets.ps1 -Action diff -Name <A> -CompareTo <B> -MdOut <path>` 并排比较两个预设的配置并保存报告。
 

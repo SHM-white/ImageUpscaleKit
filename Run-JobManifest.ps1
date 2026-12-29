@@ -6,7 +6,8 @@ param(
     [switch]$DryRun,
     [string]$WriteChecksumPath,
     [switch]$Json,
-    [string]$MdOut = ''
+    [string]$MdOut = '',
+    [string]$CsvOut = ''
 )
 
 . (Join-Path $PSScriptRoot 'src/JobManifest.ps1')
@@ -51,6 +52,24 @@ if ($MdOut) {
         $markdownPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($MdOut)
         [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($markdownPath))
         [System.IO.File]::WriteAllLines($markdownPath, [string[]]$markdown, [System.Text.UTF8Encoding]::new($false))
+    } catch {
+        Write-Error -ErrorRecord $_ -ErrorAction Continue
+    }
+}
+
+if ($CsvOut) {
+    try {
+        $csvPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CsvOut)
+        [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($csvPath))
+        $summary.Results |
+            Select-Object Id, InputPath, OutputDir, Ok, @{
+                Name = 'Dimensions'
+                Expression = { if ($null -ne $_.Dimensions) { $_.Dimensions | ConvertTo-Json -Depth 8 -Compress } }
+            }, @{
+                Name = 'Plan'
+                Expression = { if ($null -ne $_.Plan) { $_.Plan | ConvertTo-Json -Depth 8 -Compress } }
+            }, Sha256, Error |
+            Export-Csv -LiteralPath $CsvOut -NoTypeInformation -Encoding utf8NoBOM -ErrorAction Stop
     } catch {
         Write-Error -ErrorRecord $_ -ErrorAction Continue
     }
