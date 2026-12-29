@@ -214,6 +214,241 @@ function Show-IUKLogAnalysisDialog([System.Windows.Forms.Form]$Owner, [string]$K
     [void][System.Windows.Forms.MessageBox]::Show($Owner, ($lines -join "`r`n"), '日志分析', 'OK', 'Information')
 }
 
+function Show-IUKPathToolDialog(
+    [System.Windows.Forms.Form]$Owner,
+    [string]$Title,
+    [string[]]$PathLabels,
+    [string]$FileFilter,
+    [switch]$AllowFolders,
+    [string]$ActionText,
+    [string]$Instructions,
+    [scriptblock]$RunTool
+) {
+    $dialog = [System.Windows.Forms.Form]::new()
+    try {
+        $dialog.Text = $Title
+        $dialog.StartPosition = 'CenterParent'
+        $dialog.ClientSize = [System.Drawing.Size]::new(620, 340)
+        $dialog.MinimumSize = [System.Drawing.Size]::new(540, 280)
+        $dialog.MinimizeBox = $false
+        $dialog.ShowInTaskbar = $false
+        $dialog.Font = $Owner.Font
+
+        $grid = [System.Windows.Forms.TableLayoutPanel]::new()
+        $grid.Dock = 'Fill'
+        $grid.Padding = [System.Windows.Forms.Padding]::new(12)
+        $grid.ColumnCount = if ($AllowFolders) { 4 } else { 3 }
+        $grid.RowCount = $PathLabels.Count + 2
+        [void]$grid.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new('AutoSize'))
+        [void]$grid.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new('Percent', 100))
+        for ($column = 2; $column -lt $grid.ColumnCount; $column++) {
+            [void]$grid.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new('AutoSize'))
+        }
+        $dialog.Controls.Add($grid)
+
+        $selectFile = {
+            param($sender)
+            $inputBox = $sender.Tag
+            $picker = [System.Windows.Forms.OpenFileDialog]::new()
+            try {
+                $picker.Filter = $FileFilter
+                $picker.CheckFileExists = $true
+                $picker.RestoreDirectory = $true
+                if (Test-Path -LiteralPath $inputBox.Text -PathType Container) {
+                    $picker.InitialDirectory = $inputBox.Text
+                } elseif (Test-Path -LiteralPath $inputBox.Text -PathType Leaf) {
+                    $picker.FileName = $inputBox.Text
+                }
+                if ($picker.ShowDialog($dialog) -eq 'OK') { $inputBox.Text = $picker.FileName }
+            } finally {
+                $picker.Dispose()
+            }
+        }
+        $selectFolder = {
+            param($sender)
+            $inputBox = $sender.Tag
+            $folder = Select-IUKFolderDialog $dialog $inputBox.Text
+            if ($folder) { $inputBox.Text = $folder }
+        }
+
+        $pathInputs = @(for ($row = 0; $row -lt $PathLabels.Count; $row++) {
+            [void]$grid.RowStyles.Add([System.Windows.Forms.RowStyle]::new('AutoSize'))
+            $label = [System.Windows.Forms.Label]::new()
+            $label.Text = $PathLabels[$row]
+            $label.AutoSize = $true
+            $label.Anchor = 'Left'
+            $grid.Controls.Add($label, 0, $row)
+
+            $inputBox = [System.Windows.Forms.TextBox]::new()
+            $inputBox.Dock = 'Fill'
+            $grid.Controls.Add($inputBox, 1, $row)
+
+            $fileButton = [System.Windows.Forms.Button]::new()
+            $fileButton.Text = '选文件…'
+            $fileButton.AutoSize = $true
+            $fileButton.Tag = $inputBox
+            $fileButton.Add_Click($selectFile)
+            $grid.Controls.Add($fileButton, 2, $row)
+
+            if ($AllowFolders) {
+                $folderButton = [System.Windows.Forms.Button]::new()
+                $folderButton.Text = '选文件夹…'
+                $folderButton.AutoSize = $true
+                $folderButton.Tag = $inputBox
+                $folderButton.Add_Click($selectFolder)
+                $grid.Controls.Add($folderButton, 3, $row)
+            }
+            $inputBox
+        })
+
+        $result = [System.Windows.Forms.TextBox]::new()
+        $result.Multiline = $true
+        $result.ReadOnly = $true
+        $result.ScrollBars = 'Vertical'
+        $result.Dock = 'Fill'
+        $result.Text = $Instructions
+        [void]$grid.RowStyles.Add([System.Windows.Forms.RowStyle]::new('Percent', 100))
+        $grid.Controls.Add($result, 0, $PathLabels.Count)
+        $grid.SetColumnSpan($result, $grid.ColumnCount)
+
+        $runButton = [System.Windows.Forms.Button]::new()
+        $runButton.Text = $ActionText
+        $runButton.AutoSize = $true
+        $runButton.Add_Click({
+            $ErrorActionPreference = 'Stop'
+            try {
+                $paths = @(for ($i = 0; $i -lt $pathInputs.Count; $i++) {
+                    $path = $pathInputs[$i].Text.Trim()
+                    if (-not $path -or -not (Test-Path -LiteralPath $path)) {
+                        throw "请选择有效的$($PathLabels[$i])路径。"
+                    }
+                    $item = Get-Item -LiteralPath $path
+                    if ($item -isnot [System.IO.FileSystemInfo]) {
+                        throw "请选择文件系统中的$($PathLabels[$i])路径。"
+                    }
+                    $item
+                })
+                $dialog.UseWaitCursor = $true
+                $result.Text = '正在处理…'
+                $result.Refresh()
+                $result.Lines = @(& $RunTool $paths)
+            } catch {
+                $result.Text = $_.Exception.Message
+            } finally {
+                $dialog.UseWaitCursor = $false
+            }
+        })
+
+        $closeButton = [System.Windows.Forms.Button]::new()
+        $closeButton.Text = '关闭'
+        $closeButton.AutoSize = $true
+        $closeButton.DialogResult = 'Cancel'
+        $actions = [System.Windows.Forms.FlowLayoutPanel]::new()
+        $actions.AutoSize = $true
+        $actions.Dock = 'Fill'
+        $actions.FlowDirection = 'RightToLeft'
+        $actions.Controls.AddRange(@($closeButton, $runButton))
+        [void]$grid.RowStyles.Add([System.Windows.Forms.RowStyle]::new('AutoSize'))
+        $grid.Controls.Add($actions, 0, ($PathLabels.Count + 1))
+        $grid.SetColumnSpan($actions, $grid.ColumnCount)
+        $dialog.AcceptButton = $runButton
+        $dialog.CancelButton = $closeButton
+
+        [void]$dialog.ShowDialog($Owner)
+    } finally {
+        $dialog.Dispose()
+    }
+}
+
+function Show-IUKQualityDialog([System.Windows.Forms.Form]$Owner, [string]$KitRoot) {
+    $ErrorActionPreference = 'Stop'
+    $qualityScript = Join-Path $KitRoot 'src\QualityEvaluator.ps1'
+    if (-not (Test-Path -LiteralPath $qualityScript -PathType Leaf)) { throw '未找到 QualityEvaluator.ps1。' }
+    . $qualityScript
+
+    Show-IUKPathToolDialog -Owner $Owner -Title '画质对比' -PathLabels @('参考图像', '放大图像') -AllowFolders `
+        -FileFilter '图像文件|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.webp|所有文件|*.*' `
+        -ActionText '开始对比' -Instructions '请选择两张图像，或选择两个文件夹以按文件名配对。' -RunTool {
+            param([System.IO.FileSystemInfo[]]$Paths)
+            $referencePath = $Paths[0].FullName
+            $upscaledPath = $Paths[1].FullName
+            $isFolderComparison = $Paths[0] -is [System.IO.DirectoryInfo]
+            if ($isFolderComparison -ne ($Paths[1] -is [System.IO.DirectoryInfo])) {
+                throw '请选择两个文件或两个文件夹。'
+            }
+
+            "参考图像：$referencePath"
+            "放大图像：$upscaledPath"
+            ''
+            if ($isFolderComparison) {
+                $evaluation = Invoke-IUKQualityEvaluation -ReferenceDir $referencePath -UpscaledDir $upscaledPath
+                "配对 $($evaluation.PairCount) 组，低于阈值 $($evaluation.OutlierCount) 组，失败 $($evaluation.FailedCount) 组"
+                "未配对：参考 $($evaluation.UnmatchedReference.Count) 张，放大 $($evaluation.UnmatchedUpscaled.Count) 张"
+                if ($evaluation.PairCount -eq 0) {
+                    '未找到可对比的图像配对。'
+                    return
+                }
+                $psnrY = $evaluation.AvgPsnrY
+                $psnrRgb = $evaluation.AvgPsnrRgb
+                $ssimY = $evaluation.AvgSsimY
+                '平均画质指标'
+            } else {
+                $pair = Measure-IUKImagePairQuality -ReferencePath $referencePath -UpscaledPath $upscaledPath
+                if ($pair.Error) { throw $pair.Error }
+                $psnrY = $pair.PsnrY
+                $psnrRgb = $pair.PsnrRgb
+                $ssimY = $pair.SsimY
+            }
+            "PSNR（亮度）：$(Format-IUKQualityNumber $psnrY '0.00') dB"
+            "PSNR（RGB）：$(Format-IUKQualityNumber $psnrRgb '0.00') dB"
+            "SSIM（亮度）：$(Format-IUKQualityNumber $ssimY '0.0000')"
+        }
+}
+
+function Show-IUKManifestDialog([System.Windows.Forms.Form]$Owner, [string]$KitRoot) {
+    $ErrorActionPreference = 'Stop'
+    $manifestScript = Join-Path $KitRoot 'src\JobManifest.ps1'
+    if (-not (Test-Path -LiteralPath $manifestScript -PathType Leaf)) { throw '未找到 JobManifest.ps1。' }
+    . $manifestScript
+
+    Show-IUKPathToolDialog -Owner $Owner -Title '任务清单' -PathLabels @('JSON 清单') `
+        -FileFilter 'JSON 清单|*.json' -ActionText '验证并预览' `
+        -Instructions '请选择 JSON 清单以查看验证结果和解析后的任务。' -RunTool {
+            param([System.IO.FileSystemInfo[]]$Paths)
+            if ($Paths[0] -isnot [System.IO.FileInfo]) { throw '请选择 JSON 清单文件。' }
+            $manifestPath = $Paths[0].FullName
+            $plan = Invoke-IUKJobManifestPlan -ManifestPath $manifestPath -DryRun
+            if ($null -eq $plan) { throw '未返回任务预览。' }
+
+            "清单：$manifestPath"
+            if ($plan.Errors) {
+                ''
+                '验证错误'
+                $plan.Errors
+            }
+            if ($plan.Warnings) {
+                ''
+                '警告'
+                $plan.Warnings
+            }
+            $jobs = $plan.ResolvedJobs ?? $plan.Jobs ?? $plan.Plan.Jobs
+            ''
+            if ($null -eq $jobs) {
+                '预览结果'
+                ConvertTo-Json -InputObject $plan -Depth 32
+                return
+            }
+            "已解析任务：$(@($jobs).Count)"
+            $jobNumber = 0
+            foreach ($job in $jobs) {
+                $jobNumber++
+                ''
+                "任务 $jobNumber"
+                ($job | Format-List -Property * | Out-String -Width 140).Trim()
+            }
+        }
+}
+
     $allCfg = Get-IUKConfig -Root $Root
     $cfg = Load-IUKGuiConfig $allCfg
 
@@ -308,12 +543,14 @@ function Show-IUKLogAnalysisDialog([System.Windows.Forms.Form]$Owner, [string]$K
     $btnModelMgr.Visible = $Script:IUKHasModelManager
     $btnTilePlanner = New-TopBtn 'VRAM 分块估算' 116
     $btnLogAnalyzer = New-TopBtn '日志分析' 80
+    $btnQuality = New-TopBtn '画质对比' 80
+    $btnManifest = New-TopBtn '任务清单' 80
 
     $topBar.Controls.AddRange(@(
         $btnImportFiles, $btnImportDir, $btnClearQueue,
         $lblEngine, $cmbEngine,
         $lblPreset, $cmbPreset, $btnApplyPreset,
-        $btnStart, $btnSetup, $btnModelMgr, $btnTilePlanner, $btnLogAnalyzer
+        $btnStart, $btnSetup, $btnModelMgr, $btnTilePlanner, $btnLogAnalyzer, $btnQuality, $btnManifest
     ))
 
     # --- Bottom Bar (TableLayoutPanel prevents off-screen overflow at any window width/DPI) ---
@@ -666,6 +903,18 @@ function Show-IUKLogAnalysisDialog([System.Windows.Forms.Form]$Owner, [string]$K
             [void][System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, '日志分析', 'OK', 'Warning')
         }
     })
+    $btnQuality.Add_Click({
+        try { Show-IUKQualityDialog $form $Root }
+        catch {
+            [void][System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, '画质对比', 'OK', 'Warning')
+        }
+    })
+    $btnManifest.Add_Click({
+        try { Show-IUKManifestDialog $form $Root }
+        catch {
+            [void][System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, '任务清单', 'OK', 'Warning')
+        }
+    })
     $chkAutoOut.Add_CheckedChanged({ & $updateEnginePanels })
     $btnBrowseOut.Add_Click({
         $d = Select-IUKFolderDialog $form $txtOutDir.Text
@@ -746,6 +995,8 @@ function Show-IUKLogAnalysisDialog([System.Windows.Forms.Form]$Owner, [string]$K
             ModelManagerButton = $btnModelMgr
             TilePlannerButton = $btnTilePlanner
             LogAnalyzerButton = $btnLogAnalyzer
+            QualityButton = $btnQuality
+            ManifestButton = $btnManifest
             PreviewCommandButton = $btnPreviewCommand
             ExportReportButton = $btnExportReport
         }
