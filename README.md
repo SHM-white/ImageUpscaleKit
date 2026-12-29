@@ -69,6 +69,15 @@ ComfyUI 需独立安装。GUI 中切换到 `comfyui`，输入已运行实例的 
 - `-AutoTile` 在运行前显示建议分块大小和预估峰值显存，支持 NCNN、Anime4KCPP、Real-CUGAN 和 ComfyUI。显存预算默认为 4 GB，可用 `-VramGB <GB>` 指定。目录输入按 1920×1080 估算。
 - GUI 工具按钮包括「VRAM 分块估算」、「日志分析」、「画质对比」和「任务清单」。
 
+### 预设管理
+
+`-ExportJson <path>` 将自定义预设库导出为无 BOM 的 UTF-8 JSON，并按需创建目录。`-ImportJson <path>` 将该文件合并到当前预设库，更新同名预设并显示导入数量。
+
+```powershell
+.\Manage-Presets.ps1 -ExportJson '.\backup\presets.json'
+.\Manage-Presets.ps1 -ImportJson '.\backup\presets.json'
+```
+
 ### Magpie 模式与隔离
 
 `mode` 优先从 `bin\magpie\config\config.json` 读取缩放方案，也可读取 `magpie_modes.json` 的备用方案。 `family` 对 `effects\**\*.hlsl` 按 `_US/_S/_M/_L/_VL/_UL` 等档位归类。 `effect` 直接选单个 HLSL。修改 Magpie 方案或增加 HLSL 后，在 GUI 刷新列表。

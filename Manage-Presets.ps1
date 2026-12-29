@@ -1,21 +1,75 @@
 #Requires -Version 7.0
 
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Action')]
 param(
-    [Parameter(Mandatory)]
+    [Parameter(Mandatory, ParameterSetName = 'Action')]
     [ValidateSet('list', 'show', 'save', 'remove', 'export', 'import')]
     [string]$Action,
+    [Parameter(ParameterSetName = 'Action')]
     [string]$Name,
+    [Parameter(ParameterSetName = 'Action')]
     [string]$Path,
+    [Parameter(ParameterSetName = 'Action')]
     [string]$Description = '',
     [string]$StorePath = (Join-Path $PSScriptRoot 'presets.json'),
-    [switch]$Json
+    [Parameter(ParameterSetName = 'Action')]
+    [switch]$Json,
+    [Parameter(Mandatory, ParameterSetName = 'ExportJson')]
+    [string]$ExportJson = '',
+    [Parameter(Mandatory, ParameterSetName = 'ImportJson')]
+    [string]$ImportJson = ''
 )
 
 $ErrorActionPreference = 'Stop'
 
 try {
     . (Join-Path $PSScriptRoot 'src/PresetProfiles.ps1')
+
+    if ($PSCmdlet.ParameterSetName -eq 'ExportJson') {
+        $storeJson = if (Test-Path -LiteralPath $StorePath) {
+            Get-Content -LiteralPath $StorePath -Raw
+        } else {
+            '{}'
+        }
+
+        $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ExportJson)
+        $null = [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($destination))
+        [System.IO.File]::WriteAllText($destination, $storeJson, [System.Text.UTF8Encoding]::new($false))
+        "Exported preset store to '$ExportJson'."
+        exit 0
+    }
+
+    if ($PSCmdlet.ParameterSetName -eq 'ImportJson') {
+        if (-not (Test-Path -LiteralPath $ImportJson -PathType Leaf)) {
+            throw "Preset file '$ImportJson' was not found."
+        }
+
+        $presets = Get-Content -LiteralPath $ImportJson -Raw |
+            ConvertFrom-Json -AsHashtable -NoEnumerate
+        if ($presets -isnot [System.Collections.IDictionary]) {
+            throw "Preset file '$ImportJson' must contain a JSON object keyed by preset name."
+        }
+
+        foreach ($entry in $presets.GetEnumerator()) {
+            if ($entry.Key -cnotmatch '\A[A-Za-z0-9_-]+\z') {
+                throw "Invalid preset name '$($entry.Key)'. Preset names may contain only ASCII letters, digits, underscores, and hyphens."
+            }
+            if ($entry.Value -isnot [System.Collections.IDictionary] -or
+                $entry.Value['Config'] -isnot [System.Collections.IDictionary]) {
+                throw "Preset '$($entry.Key)' must contain a Config object."
+            }
+        }
+
+        $importedCount = 0
+        foreach ($entry in $presets.GetEnumerator()) {
+            $preset = $entry.Value
+            $null = Save-IUKPreset -StorePath $StorePath -Name $entry.Key -Config $preset['Config'] -Description ([string]$preset['Description'])
+            $importedCount++
+        }
+
+        "Imported $importedCount preset(s) from '$ImportJson'."
+        exit 0
+    }
 
     if ($Action -ne 'list' -and [string]::IsNullOrWhiteSpace($Name)) {
         throw "Specify -Name for the '$Action' action."
