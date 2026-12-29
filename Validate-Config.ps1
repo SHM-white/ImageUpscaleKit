@@ -4,7 +4,8 @@ param(
     [string]$Path = (Join-Path $PSScriptRoot 'config.json'),
     [switch]$CheckFiles,
     [switch]$Json,
-    [string]$MdOut
+    [string]$MdOut,
+    [string]$CsvOut = ''
 )
 
 . (Join-Path $PSScriptRoot 'src\ConfigValidator.ps1')
@@ -45,6 +46,41 @@ if ($MdOut) {
         [IO.File]::WriteAllLines($reportPath, [string[]]$report, [System.Text.UTF8Encoding]::new($false))
     } catch {
         Write-Verbose "Could not write Markdown report '$MdOut': $($_.Exception.Message)"
+    }
+}
+
+if ($CsvOut) {
+    try {
+        $csvPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CsvOut)
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($csvPath))
+
+        $rows = @(
+            foreach ($message in $result.Errors) {
+                [pscustomobject]@{
+                    severity = 'error'
+                    message = $message
+                    engine = $engine
+                    path = $Path
+                    ok = $result.Ok
+                }
+            }
+            foreach ($message in $result.Warnings) {
+                [pscustomobject]@{
+                    severity = 'warning'
+                    message = $message
+                    engine = $engine
+                    path = $Path
+                    ok = $result.Ok
+                }
+            }
+        )
+        if ($rows.Count -eq 0) {
+            Set-Content -LiteralPath $csvPath -Value '"severity","message","engine","path","ok"' -Encoding utf8NoBOM -ErrorAction Stop
+        } else {
+            $rows | Export-Csv -LiteralPath $csvPath -NoTypeInformation -Encoding utf8NoBOM -ErrorAction Stop
+        }
+    } catch {
+        Write-Error -ErrorRecord $_ -ErrorAction Continue
     }
 }
 
