@@ -652,6 +652,7 @@ function Show-IUKWatchPreviewDialog([System.Windows.Forms.Form]$Owner, [string]$
     $btnImportFiles = New-TopBtn '导入图片' 84
     $btnImportDir = New-TopBtn '导入文件夹' 92
     $btnClearQueue = New-TopBtn '清空列表' 80
+    $btnExportManifest = New-TopBtn '导出队列清单' 106
 
     $lblEngine = [System.Windows.Forms.Label]::new()
     $lblEngine.Text = '处理引擎:'
@@ -700,7 +701,7 @@ function Show-IUKWatchPreviewDialog([System.Windows.Forms.Form]$Owner, [string]$
     $btnWatchPreview = New-TopBtn '监视预览' 80
 
     $topBar.Controls.AddRange(@(
-        $btnImportFiles, $btnImportDir, $btnClearQueue,
+        $btnImportFiles, $btnImportDir, $btnClearQueue, $btnExportManifest,
         $lblEngine, $cmbEngine,
         $lblPreset, $cmbPreset, $btnApplyPreset, $btnSavePreset,
         $btnStart, $btnSetup, $btnModelMgr, $btnTilePlanner,
@@ -1144,6 +1145,74 @@ function Show-IUKWatchPreviewDialog([System.Windows.Forms.Form]$Owner, [string]$
             [void][System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, '画质对比', 'OK', 'Warning')
         }
     })
+    $btnExportManifest.Add_Click({
+        $title = $btnExportManifest.Text
+        $items = $state.Queue.ToArray()
+        if ($items.Count -eq 0) {
+            [void][System.Windows.Forms.MessageBox]::Show($form, '队列为空。', $title, 'OK', 'Information')
+            return
+        }
+
+        try {
+            $engine = $cmbEngine.Text
+            if ($engine -notin 'ncnn', 'anime4kcpp', 'realcugan', 'comfyui') {
+                throw "任务清单不支持 $engine 引擎。"
+            }
+            $selectedScale = switch ($engine) {
+                'ncnn' { $cmbNcnnScale.Text }
+                'realcugan' { $state.PluginPanels['realcugan'].Context.CmbScale.Text }
+            }
+            $scale = if ($selectedScale -in '2', '3', '4') { [int]$selectedScale } else { 2 }
+            $outputRoot = $txtOutDir.Text.Trim()
+            if ($chkAutoOut.Checked) { $outputRoot = '' }
+
+            $jobs = @(for ($index = 0; $index -lt $items.Count; $index++) {
+                $item = $items[$index]
+                $id = 'queue-{0:D4}' -f ($index + 1)
+                $inputPath = foreach ($property in 'InputPath', 'Path', 'SourcePath', 'FilePath', 'FullName') {
+                    $candidate = [string]$item.$property
+                    if (-not [string]::IsNullOrWhiteSpace($candidate)) {
+                        $candidate
+                        break
+                    }
+                }
+                if (-not $inputPath) {
+                    throw "队列第 $($index + 1) 项缺少输入路径。"
+                }
+                $inputPath = [IO.Path]::GetFullPath($inputPath, $Root)
+                $parent = if ($outputRoot) { $outputRoot } else { [IO.Path]::GetDirectoryName($inputPath) }
+                # Manifest jobs cannot share an output directory.
+                [ordered]@{
+                    id = $id
+                    input = $inputPath
+                    output_dir = [IO.Path]::Combine([IO.Path]::GetFullPath($parent, $Root), $id)
+                    engine = $engine
+                    scale = $scale
+                    vram_gb = 8
+                    precision = 'fp16'
+                }
+            })
+
+            $dialog = [System.Windows.Forms.SaveFileDialog]::new()
+            try {
+                $dialog.Title = $title
+                $dialog.Filter = 'JSON 任务清单 (*.json)|*.json'
+                $dialog.DefaultExt = 'json'
+                $dialog.FileName = 'queue-manifest.json'
+                $dialog.RestoreDirectory = $true
+                if ($dialog.ShowDialog($form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+                $manifestPath = $dialog.FileName
+            } finally {
+                $dialog.Dispose()
+            }
+
+            $json = ConvertTo-Json -InputObject ([ordered]@{ version = 1; jobs = $jobs }) -Depth 4 -ErrorAction Stop
+            [IO.File]::WriteAllText($manifestPath, $json, [System.Text.UTF8Encoding]::new($false))
+            [void][System.Windows.Forms.MessageBox]::Show($form, "已导出 $($jobs.Count) 项任务。`r`n$manifestPath", $title, 'OK', 'Information')
+        } catch {
+            [void][System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, $title, 'OK', 'Warning')
+        }
+    })
     $btnManifest.Add_Click({
         try { Show-IUKManifestDialog $form $Root }
         catch {
@@ -1249,6 +1318,7 @@ function Show-IUKWatchPreviewDialog([System.Windows.Forms.Form]$Owner, [string]$
             TilePlannerButton = $btnTilePlanner
             LogAnalyzerButton = $btnLogAnalyzer
             QualityButton = $btnQuality
+            ExportManifestButton = $btnExportManifest
             ManifestButton = $btnManifest
             ConfigValidationButton = $btnConfigValidation
             BenchmarkDiffButton = $btnBenchmarkDiff

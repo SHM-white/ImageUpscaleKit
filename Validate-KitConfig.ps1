@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [switch]$Json,
-    [switch]$Strict
+    [switch]$Strict,
+    [string]$MdOut
 )
 
 . (Join-Path $PSScriptRoot 'ConfigHelpers.ps1')
@@ -536,4 +537,31 @@ if ($Json) {
     }
     "检查 $($documents.Count) 个 JSON 文件，错误 $errorCount 项，警告 $warningCount 项。"
 }
+
+if ($MdOut) {
+    try {
+        $provider = $null
+        $drive = $null
+        $reportPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($MdOut, [ref]$provider, [ref]$drive)
+        if ($provider.Name -ne 'FileSystem') { throw '报告路径必须位于文件系统中。' }
+
+        $status = if ($exitCode -eq 0) { '通过' } else { '未通过' }
+        $report = @(
+            '# 套件配置检查'
+            ''
+            "**结果：** $status"
+            "检查 $($documents.Count) 个 JSON 文件，错误 $errorCount 项，警告 $warningCount 项。"
+            if ($Strict) { '严格模式下，警告也会导致检查失败。' }
+            ''
+            foreach ($issue in $issues) {
+                '- **{0}** `{1}` `{2}` (`{3}`) {4}' -f $issue.severity, $issue.file, $issue.field, $issue.code, $issue.message
+            }
+        )
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($reportPath))
+        [IO.File]::WriteAllLines($reportPath, [string[]]$report, [System.Text.UTF8Encoding]::new($false))
+    } catch {
+        Write-Verbose "无法写入 Markdown 报告 '$MdOut'：$($_.Exception.Message)"
+    }
+}
+
 exit $exitCode
