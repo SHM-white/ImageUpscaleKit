@@ -3,7 +3,7 @@
 [CmdletBinding(DefaultParameterSetName = 'Action')]
 param(
     [Parameter(Mandatory, ParameterSetName = 'Action')]
-    [ValidateSet('list', 'show', 'save', 'remove', 'export', 'import')]
+    [ValidateSet('list', 'show', 'save', 'remove', 'export', 'import', 'diff')]
     [string]$Action,
     [Parameter(ParameterSetName = 'Action')]
     [string]$Name,
@@ -19,7 +19,9 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'ImportJson')]
     [string]$ImportJson = '',
     [Parameter(ParameterSetName = 'Action')]
-    [string]$MdOut = ''
+    [string]$MdOut = '',
+    [Parameter(ParameterSetName = 'Action')]
+    [string]$CompareTo = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -91,6 +93,81 @@ try {
         'show' {
             Get-IUKPresetByName -StorePath $StorePath -Name $Name
         }
+        'diff' {
+            if ([string]::IsNullOrWhiteSpace($CompareTo)) {
+                throw "Specify -CompareTo for the 'diff' action."
+            }
+
+            function ConvertTo-SortedPresetValue($Value) {
+                if ($Value -is [System.Collections.IDictionary] -or
+                    $Value -is [System.Management.Automation.PSCustomObject]) {
+                    $sorted = [System.Collections.Generic.SortedDictionary[string, object]]::new([StringComparer]::Ordinal)
+                    if ($Value -is [System.Collections.IDictionary]) {
+                        foreach ($key in $Value.psbase.Keys) {
+                            $sorted.Add($key, (ConvertTo-SortedPresetValue $Value[$key]))
+                        }
+                    } else {
+                        foreach ($property in $Value.PSObject.Properties) {
+                            $sorted.Add($property.Name, (ConvertTo-SortedPresetValue $property.Value))
+                        }
+                    }
+                    return ,$sorted
+                }
+
+                if ($Value -is [System.Collections.IList]) {
+                    return ,@(foreach ($item in $Value) {
+                        ,(ConvertTo-SortedPresetValue $item)
+                    })
+                }
+
+                return $Value
+            }
+
+            $leftPreset = Get-IUKPresetByName -StorePath $StorePath -Name $Name
+            if ($null -eq $leftPreset) {
+                throw "Preset '$Name' was not found."
+            }
+            $rightPreset = Get-IUKPresetByName -StorePath $StorePath -Name $CompareTo
+            if ($null -eq $rightPreset) {
+                throw "Preset '$CompareTo' was not found."
+            }
+
+            $leftConfig = ConvertTo-SortedPresetValue $leftPreset.Config
+            $rightConfig = ConvertTo-SortedPresetValue $rightPreset.Config
+            $keys = [System.Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
+            $keys.UnionWith([string[]]@($leftConfig.psbase.Keys))
+            $keys.UnionWith([string[]]@($rightConfig.psbase.Keys))
+
+            $identical = $true
+            $diffs = @(foreach ($key in $keys) {
+                $left = $null
+                $right = $null
+                $leftJson = if ($leftConfig.TryGetValue($key, [ref]$left)) {
+                    ConvertTo-Json -InputObject $left -Compress -Depth 100 -WarningAction Stop
+                }
+                $rightJson = if ($rightConfig.TryGetValue($key, [ref]$right)) {
+                    ConvertTo-Json -InputObject $right -Compress -Depth 100 -WarningAction Stop
+                }
+                $changed = -not [StringComparer]::Ordinal.Equals($leftJson, $rightJson)
+                if ($changed) {
+                    $identical = $false
+                }
+
+                [pscustomobject]@{
+                    Key = $key
+                    Left = if ($left -is [string]) { $left } else { $leftJson }
+                    Right = if ($right -is [string]) { $right } else { $rightJson }
+                    Changed = $changed
+                }
+            })
+
+            [pscustomobject]@{
+                Name = $Name
+                CompareTo = $CompareTo
+                Identical = $identical
+                Diffs = $diffs
+            }
+        }
         { $_ -in @('save', 'import') } {
             Import-IUKPreset -StorePath $StorePath -Name $Name -InPath $Path -Description $Description
         }
@@ -127,6 +204,17 @@ try {
                                 (ConvertTo-MarkdownText $preset.Config.engine),
                                 (ConvertTo-MarkdownText $preset.Description)
                         }
+                    }
+                }
+                'diff' {
+                    '| Key | {0} | {1} | Changed |' -f (ConvertTo-MarkdownText $result.Name),
+                        (ConvertTo-MarkdownText $result.CompareTo)
+                    '| --- | --- | --- | --- |'
+                    foreach ($diff in $result.Diffs) {
+                        '| {0} | {1} | {2} | {3} |' -f (ConvertTo-MarkdownText $diff.Key),
+                            (ConvertTo-MarkdownText ($diff.Left ?? '(missing)')),
+                            (ConvertTo-MarkdownText ($diff.Right ?? '(missing)')),
+                            $diff.Changed
                     }
                 }
                 { $_ -in @('show', 'save', 'import') } {
@@ -167,6 +255,13 @@ try {
             'show' {
                 $result | Format-List Name, Description
                 ConvertTo-Json -InputObject $result.Config -Depth 100 -WarningAction Stop
+            }
+            'diff' {
+                $result | Format-List Name, CompareTo, Identical
+                $result.Diffs | Format-Table -Wrap -Property Key,
+                    @{ Label = $result.Name; Expression = { $_.Left ?? '(missing)' } },
+                    @{ Label = $result.CompareTo; Expression = { $_.Right ?? '(missing)' } },
+                    Changed
             }
             'save' { "Saved preset '$($result.Name)'." }
             'remove' { "Removed custom preset '$($result.Name)'." }
