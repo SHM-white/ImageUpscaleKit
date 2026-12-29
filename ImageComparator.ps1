@@ -2,7 +2,8 @@ param(
     [string]$OriginalPath,
     [string[]]$ResultPaths,
     [string]$ManifestPath,
-    [switch]$TestMode
+    [switch]$TestMode,
+    [string]$MdOut
 )
 
 function Initialize-IUKComparatorTypes {
@@ -306,7 +307,8 @@ function Show-IUKComparatorWindow {
         [string]$OriginalPath,
         [string[]]$ResultPaths,
         [string]$ManifestPath,
-        [switch]$TestMode
+        [switch]$TestMode,
+        [string]$MdOut
     )
 
     Initialize-IUKComparatorTypes
@@ -425,6 +427,43 @@ function Show-IUKComparatorWindow {
             $comp.Control.FitToWindow()
         }
 
+        if ($MdOut) {
+            try {
+                [string[]]$summary = @(
+                    '# Image comparison summary'
+                    ''
+                    if ($ManifestPath) {
+                        '- Manifest: `{0}`' -f $ManifestPath
+                        "- Samples: $($manifestEntries.Count)"
+                        foreach ($entry in $manifestEntries) {
+                            "  - $($entry.name) ($($entry.results.Count) results)"
+                        }
+                    } else {
+                        if ($OriginalPath) {
+                            '- Original: `{0}`' -f $original.FullName
+                        }
+                        "- Results: $($items.Count)"
+                        foreach ($item in $items) {
+                            '  - `{0}`' -f $item.FilePath
+                        }
+                    }
+                )
+
+                $provider = $null
+                $drive = $null
+                $reportPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
+                    $MdOut, [ref]$provider, [ref]$drive
+                )
+                if ($provider.Name -ne 'FileSystem' -or -not [IO.Path]::GetFileName($reportPath)) {
+                    throw 'Specify a file path in the FileSystem provider.'
+                }
+                [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($reportPath))
+                [IO.File]::WriteAllLines($reportPath, $summary, [System.Text.UTF8Encoding]::new($false))
+            } catch {
+                Write-Warning "Unable to write comparison summary '$MdOut': $($_.Exception.GetBaseException().Message)"
+            }
+        }
+
         if ($TestMode) {
             $handedOff = $true
             return [pscustomobject]@{
@@ -441,9 +480,9 @@ function Show-IUKComparatorWindow {
 
 if ($MyInvocation.InvocationName -ne '.') {
     if ($TestMode) {
-        $window = Show-IUKComparatorWindow -OriginalPath $OriginalPath -ResultPaths $ResultPaths -ManifestPath $ManifestPath -TestMode
+        $window = Show-IUKComparatorWindow -OriginalPath $OriginalPath -ResultPaths $ResultPaths -ManifestPath $ManifestPath -TestMode -MdOut $MdOut
         $window.Form.Dispose()
     } else {
-        Show-IUKComparatorWindow -OriginalPath $OriginalPath -ResultPaths $ResultPaths -ManifestPath $ManifestPath
+        Show-IUKComparatorWindow -OriginalPath $OriginalPath -ResultPaths $ResultPaths -ManifestPath $ManifestPath -MdOut $MdOut
     }
 }

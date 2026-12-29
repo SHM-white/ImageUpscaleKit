@@ -50,6 +50,7 @@ ComfyUI 需独立安装。GUI 中切换到 `comfyui`，输入已运行实例的 
 2. 在右侧选择引擎、模型或预设。设置自动命名或输出目录，并按需选择失败处理策略。Anime4KCPP 另有已有文件策略 `error`、`overwrite`、`rename`，当前共享配置为 `rename`。
 3. 点击「开始处理」逐项执行。状态区显示当前步骤和错误，完成的结果可在内嵌对比器切换。调整参数后可重新排队，继续在同一张图上比较结果。
 4. 点击「预览离线命令」可复制当前参数与目标路径的 `-DryRun` 命令。预览以当前选中项为准，未选时取第一项。
+5. 点击「监视预览」查看文件夹监视计划。用「导出队列清单」保存当前队列，用「导入队列清单」载入已保存的任务。
 
 ## CLI
 
@@ -67,6 +68,7 @@ ComfyUI 需独立安装。GUI 中切换到 `comfyui`，输入已运行实例的 
 
 - `-Preset <Name>` 加载命名预设，为未显式传入的引擎、倍率、模型和降噪参数提供默认值。
 - `-AutoTile` 在运行前显示建议分块大小和预估峰值显存，支持 NCNN、Anime4KCPP、Real-CUGAN 和 ComfyUI。显存预算默认为 4 GB，可用 `-VramGB <GB>` 指定。目录输入按 1920×1080 估算。
+- `Watch-Folder.ps1` 支持 `-MdOut <path>`，用于保存文件夹监视摘要。
 - GUI 工具按钮包括「VRAM 分块估算」、「日志分析」、「画质对比」和「任务清单」。
 
 ### 预设管理
@@ -96,21 +98,22 @@ pwsh -NoProfile -File .\examples\Preview-KitDemo.ps1
 - **`-ConfigCheck`** 检查 `config.json` 及配置引用的文件，显示校验结果、错误和警告，然后直接退出。通过时退出码为 `0`，失败时为 `1`。
 - **`-DryRun`** 枚举现有输入，输出 JSON 计划。计划包括配置来源、目标文件、原生参数或 ComfyUI 工作流映射。可以在未安装引擎时使用，运行时才启动程序、建目录或请求服务。
 - **`Validate-KitConfig.ps1`** 检查共享配置、可用的本机配置或模板、版本清单、Magpie 模式、ComfyUI 预设、工作流及映射。报告包含文件、字段、严重级别和问题代码。退出码 `0` 表示通过，`1` 表示有错误，`2` 表示严格模式下仅有警告。用 `pwsh -File` 可独立获取退出码。
+- **`Validate-Config.ps1`** 和 **`Validate-KitConfig.ps1`** 均支持 `-MdOut <path>`，用于保存 Markdown 校验报告。
 - **`examples/Preview-KitDemo.ps1`** 用仓库自带的样图展示全部引擎和多个预设。可用 `-InputPath` 指定图片或目录，用 `-OutputDirectory` 指定计划中的目标根目录，用 `-ShowJson` 打印完整配置报告和计划。
 
 ## 对比器、基准评测与模型管理
 
 | 工具 | 入口与产物 |
 | --- | --- |
-| ImageComparator | GUI 内嵌对比器，或 `pwsh -NoProfile -STA -File .\ImageComparator.ps1`。支持并排、分割线、同步视图、100%/200%/400% 与局部 ROI，可导入 Benchmark 清单 |
+| ImageComparator | GUI 内嵌对比器，或 `pwsh -NoProfile -STA -File .\ImageComparator.ps1`。支持并排、分割线、同步视图、100%/200%/400% 与局部 ROI，可导入 Benchmark 清单。脚本支持 `-MdOut <path>`，用于保存对比摘要 |
 | Benchmark | `& .\Benchmark.ps1 -Scale 2 -Backends anime4kcpp,realcugan,ncnn`。输出 CSV、Markdown、对比清单和每次尝试的日志。Magpie 需显式传入 `-IncludeMagpie` |
-| ModelManager | GUI 的「权重/模型管理」入口，或在 PowerShell 7 中 `. .\ModelManager.ps1` 后使用 `Get-IUKModelStatus` / `Install-IUKModel`。有固定 SHA-256 的模型校验通过后才安装，需手动下载的条目展示来源和许可 |
+| ModelManager | GUI 的「权重/模型管理」入口，或在 PowerShell 7 中 `. .\ModelManager.ps1` 后使用 `Get-IUKModelStatus` / `Install-IUKModel`。脚本支持 `-MdOut <path>`，用于保存模型状态报告。有固定 SHA-256 的模型校验通过后才安装，需手动下载的条目展示来源和许可 |
 
 - `-CompareWith <path>` 指定同倍率上次评测的 `benchmark_results.csv`，在控制台显示改善和退化数量，并在输出目录保存 `benchmark_diff.md`。
-- `-MdOut <path>` 将差异报告另存至指定路径。未指定 `-CompareWith` 时，保存本次评测的后端汇总表。缺少的父目录会自动创建，文件使用 UTF-8 无 BOM。
+- Benchmark 的 `-MdOut <path>` 将差异报告另存至指定路径。未指定 `-CompareWith` 时，保存本次评测的后端汇总表。缺少的父目录会自动创建，文件使用 UTF-8 无 BOM。
 
 ```powershell
-pwsh -NoProfile -STA -File .\ImageComparator.ps1 -ManifestPath '.\temp\比较 2x\comparison_manifest.json'
+pwsh -NoProfile -STA -File .\ImageComparator.ps1 -ManifestPath '.\temp\比较 2x\comparison_manifest.json' -MdOut '.\reports\comparison.md'
 . .\ModelManager.ps1
 Get-IUKModelStatus -ComfyInstallDir 'D:\AI\ComfyUI XPU'
 ```
