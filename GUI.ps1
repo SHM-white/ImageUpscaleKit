@@ -653,6 +653,7 @@ function Show-IUKWatchPreviewDialog([System.Windows.Forms.Form]$Owner, [string]$
     $btnImportDir = New-TopBtn '导入文件夹' 92
     $btnClearQueue = New-TopBtn '清空列表' 80
     $btnExportManifest = New-TopBtn '导出队列清单' 106
+    $btnImportManifest = New-TopBtn '导入队列清单' 106
 
     $lblEngine = [System.Windows.Forms.Label]::new()
     $lblEngine.Text = '处理引擎:'
@@ -701,7 +702,7 @@ function Show-IUKWatchPreviewDialog([System.Windows.Forms.Form]$Owner, [string]$
     $btnWatchPreview = New-TopBtn '监视预览' 80
 
     $topBar.Controls.AddRange(@(
-        $btnImportFiles, $btnImportDir, $btnClearQueue, $btnExportManifest,
+        $btnImportFiles, $btnImportDir, $btnClearQueue, $btnExportManifest, $btnImportManifest,
         $lblEngine, $cmbEngine,
         $lblPreset, $cmbPreset, $btnApplyPreset, $btnSavePreset,
         $btnStart, $btnSetup, $btnModelMgr, $btnTilePlanner,
@@ -1213,6 +1214,54 @@ function Show-IUKWatchPreviewDialog([System.Windows.Forms.Form]$Owner, [string]$
             [void][System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, $title, 'OK', 'Warning')
         }
     })
+    $btnImportManifest.Add_Click({
+        $title = $btnImportManifest.Text
+        try {
+            $dialog = [System.Windows.Forms.OpenFileDialog]::new()
+            try {
+                $dialog.Title = $title
+                $dialog.Filter = 'JSON 任务清单 (*.json)|*.json'
+                $dialog.CheckFileExists = $true
+                $dialog.RestoreDirectory = $true
+                if ($dialog.ShowDialog($form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+                $manifestPath = $dialog.FileName
+            } finally {
+                $dialog.Dispose()
+            }
+
+            $json = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 -ErrorAction Stop
+            $manifest = ConvertFrom-Json -InputObject $json -AsHashtable -NoEnumerate -ErrorAction Stop
+            if ($manifest -isnot [System.Collections.IDictionary] -or
+                1 -ne $manifest['version'] -or $manifest['jobs'] -isnot [array]) {
+                throw '需要版本为 1 且包含任务列表的 JSON 清单。'
+            }
+
+            $manifestDir = [IO.Path]::GetDirectoryName($manifestPath)
+            $paths = @(foreach ($job in $manifest['jobs']) {
+                if ($job -isnot [System.Collections.IDictionary] -or
+                    $job['input'] -isnot [string] -or [string]::IsNullOrWhiteSpace($job['input'])) { continue }
+
+                try {
+                    $path = [IO.Path]::GetFullPath($job['input'], $manifestDir)
+                    if ([IO.File]::Exists($path)) { $path }
+                } catch [System.ArgumentException], [System.NotSupportedException], [System.IO.IOException] {
+                    continue
+                }
+            })
+
+            $previousCount = $state.Queue.Count
+            if ($paths.Count -gt 0) {
+                & $enqueuePaths $paths
+                & $refreshQueueUI
+            }
+            $added = $state.Queue.Count - $previousCount
+            $skipped = $manifest['jobs'].Count - $added
+            $icon = if ($skipped -gt 0) { 'Warning' } else { 'Information' }
+            [void][System.Windows.Forms.MessageBox]::Show($form, "已导入 $added 项，跳过 $skipped 项。", $title, 'OK', $icon)
+        } catch {
+            [void][System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, $title, 'OK', 'Warning')
+        }
+    })
     $btnManifest.Add_Click({
         try { Show-IUKManifestDialog $form $Root }
         catch {
@@ -1319,6 +1368,7 @@ function Show-IUKWatchPreviewDialog([System.Windows.Forms.Form]$Owner, [string]$
             LogAnalyzerButton = $btnLogAnalyzer
             QualityButton = $btnQuality
             ExportManifestButton = $btnExportManifest
+            ImportManifestButton = $btnImportManifest
             ManifestButton = $btnManifest
             ConfigValidationButton = $btnConfigValidation
             BenchmarkDiffButton = $btnBenchmarkDiff

@@ -1,3 +1,7 @@
+param(
+    [string]$MdOut
+)
+
 function Get-IUKModelRegistry {
     param(
         [string]$Root = $PSScriptRoot,
@@ -122,6 +126,26 @@ function Get-IUKModelStatus {
         })
     }
     return $list.ToArray()
+}
+
+if ($MdOut) {
+    try {
+        $lines = @(
+            '| 模型 ID | 名称 | 引擎 | 状态 |'
+            '| --- | --- | --- | --- |'
+            foreach ($model in (Get-IUKModelStatus)) {
+                $cells = foreach ($value in $model.Id, $model.Name, $model.Engine, $model.StatusLabel) {
+                    ([string]$value).Replace('\', '\\').Replace('|', '\|') -replace '[\r\n]+', ' '
+                }
+                '| {0} |' -f ($cells -join ' | ')
+            }
+        )
+        $reportPath = [IO.Path]::GetFullPath($MdOut, (Get-Location -PSProvider FileSystem).ProviderPath)
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($reportPath))
+        [IO.File]::WriteAllLines($reportPath, $lines, [System.Text.UTF8Encoding]::new($false))
+    } catch {
+        Write-Warning "Could not write model status Markdown: $($_.Exception.Message)" -WarningAction Continue
+    }
 }
 
 function Install-IUKModel {
