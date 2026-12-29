@@ -146,5 +146,6 @@ ImageUpscaleKit/
 - `.\Plan-Upscale.ps1 -Path <image> -MdOut <path>` 保存批量放大计划和逐图建议。
 - `.\Evaluate-Quality.ps1 -ReferenceDir <dir> -UpscaledDir <dir> -MdOut <path>` 保存质量评估报告。
 - `.\Run-JobManifest.ps1 -ManifestPath <file> -MdOut <path>` 保存任务统计和错误信息。
+- `.\Manage-Presets.ps1 -Action list -MdOut <path>` 保存预设列表。可用 `-Action show -Name <name>` 保存单个预设的详情。
 
 `-MdOut` 可与 `-Json` 一起使用。脚本会创建缺少的父目录，并以 UTF-8 无 BOM 写入报告。

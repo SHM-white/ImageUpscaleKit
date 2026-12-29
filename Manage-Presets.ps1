@@ -17,7 +17,9 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'ExportJson')]
     [string]$ExportJson = '',
     [Parameter(Mandatory, ParameterSetName = 'ImportJson')]
-    [string]$ImportJson = ''
+    [string]$ImportJson = '',
+    [Parameter(ParameterSetName = 'Action')]
+    [string]$MdOut = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -103,6 +105,52 @@ try {
             Export-IUKPreset -StorePath $StorePath -Name $Name -OutPath $Path
             [pscustomobject]@{ Name = $Name; Path = $Path }
         }
+    }
+
+    if ($MdOut) {
+        function ConvertTo-MarkdownText([string]$Value) {
+            $Value -replace '[\\`*_\[\]<>|&~$]', '\$&' -replace '\r\n?|\n', ' '
+        }
+
+        $markdown = @(
+            "# Presets ($Action)"
+            ''
+            switch ($Action) {
+                'list' {
+                    if ($null -eq $result) {
+                        'No presets found.'
+                    } else {
+                        '| Name | Engine | Description |'
+                        '| --- | --- | --- |'
+                        foreach ($preset in $result) {
+                            '| {0} | {1} | {2} |' -f (ConvertTo-MarkdownText $preset.Name),
+                                (ConvertTo-MarkdownText $preset.Config.engine),
+                                (ConvertTo-MarkdownText $preset.Description)
+                        }
+                    }
+                }
+                { $_ -in @('show', 'save', 'import') } {
+                    '| Field | Value |'
+                    '| --- | --- |'
+                    "| Name | $(ConvertTo-MarkdownText $result.Name) |"
+                    "| Description | $(ConvertTo-MarkdownText $result.Description) |"
+                    ''
+                    '## Configuration'
+                    ''
+                    '```json'
+                    ConvertTo-Json -InputObject $result.Config -Depth 100 -WarningAction Stop
+                    '```'
+                }
+                'remove' { "Removed custom preset $(ConvertTo-MarkdownText $result.Name)." }
+                'export' {
+                    "Exported preset $(ConvertTo-MarkdownText $result.Name) to $(ConvertTo-MarkdownText $result.Path)."
+                }
+            }
+        ) -join [Environment]::NewLine
+
+        $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($MdOut)
+        $null = [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($destination))
+        Set-Content -LiteralPath $MdOut -Value $markdown -Encoding utf8NoBOM
     }
 
     if ($Json) {
