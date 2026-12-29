@@ -11,8 +11,14 @@ param(
     [switch]$Recurse,
     [switch]$DryRun,
     [switch]$Once,
-    [int]$MaxPasses = 0
+    [int]$MaxPasses = 0,
+    [string]$Preset = ''
 )
+
+if ($Preset -ne '') {
+    . (Join-Path $PSScriptRoot 'src\PresetProfiles.ps1')
+    $null = Get-IUKPresetByName -StorePath (Join-Path $PSScriptRoot 'presets.json') -Name $Preset
+}
 
 . (Join-Path $PSScriptRoot 'src\WatchFolder.ps1')
 
@@ -34,6 +40,12 @@ $passParams = @{
     StatePath = $StatePath
     Scale = $Scale
     StabilityWaitMs = $StabilityWaitMs
+}
+if ($Preset -ne '') {
+    if (-not (Get-Command Invoke-IUKWatchPass).Parameters.ContainsKey('Preset')) {
+        throw "The watch pass cannot forward preset '$Preset' to Upscale.ps1."
+    }
+    $passParams.Preset = $Preset
 }
 $passes = [System.Collections.Generic.List[object]]::new()
 $failedCount = 0

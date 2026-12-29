@@ -93,6 +93,7 @@ function Invoke-IUKWatchPass {
         [string]$StatePath = (Join-Path $WatchDir '.watch-state.json'),
         [ValidateSet(2, 4)][int]$Scale = 2,
         [int]$StabilityWaitMs = 250,
+        [string]$Preset = '',
         [switch]$Recurse,
         [switch]$DryRun,
         [scriptblock]$Processor
@@ -130,7 +131,9 @@ function Invoke-IUKWatchPass {
         $Processor = {
             param($sourcePath, $outputPath, $scale)
 
-            & pwsh -NoProfile -NonInteractive -File $upscalePath -InputPath $sourcePath -OutputPath $outputPath -Scale $scale
+            $upscaleArgs = @('-NoProfile', '-NonInteractive', '-File', $upscalePath, '-InputPath', $sourcePath, '-OutputPath', $outputPath, '-Scale', $scale)
+            if ($Preset -ne '') { $upscaleArgs += @('-Preset', $Preset) }
+            & pwsh @upscaleArgs
             if ($LASTEXITCODE -ne 0) {
                 throw "Upscale.ps1 exited with code $LASTEXITCODE."
             }

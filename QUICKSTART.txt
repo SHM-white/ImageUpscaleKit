@@ -9,11 +9,13 @@ ImageUpscaleKit 三分钟速查
 
 2. 一键 GUI
    双击 Run-GUI.cmd。拖入图片或文件夹 → 选引擎和预设 → 选输出 → 开始处理。
+   GUI 工具按钮：VRAM 分块估算、日志分析、画质对比、任务清单。
    Anime4KCPP 默认 CUDA，无 CUDA 可选 auto 或 CPU。
    结果可在左侧比较。调整参数后可重新排队。
    Magpie 需要解锁桌面，运行期间保持窗口前台交给桥接程序。
 
 3. CLI 常用命令（在项目根目录的 PowerShell 7 中，替换成你已有的路径）
+   .\Upscale.ps1 -Preset '<Name>' -AutoTile -InputPath '.\input'  # 将 <Name> 替换为预设名称
    .\Upscale.ps1 -Engine anime4kcpp -InputPath '.\input\插画 01.png' -AcProcessor auto -Scale 2
    .\Upscale.ps1 -Engine ncnn -InputPath '.\input' -Model realesrgan-x4plus-anime -Scale 4
    .\Upscale.ps1 -Engine realcugan -InputPath '.\input\插画 01.png' -Scale 2 -NoiseLevel 0
