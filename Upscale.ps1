@@ -33,7 +33,10 @@ param(
     [ValidateSet(-1,0,1,2,3)] [int]$NoiseLevel = -1,
     [ValidateRange(0,3)] [int]$SyncGap = 3,
     [string]$LogPath,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [string]$Preset = '',
+    [switch]$AutoTile,
+    [ValidateRange('NonNegative')] [double]$VramGB = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -46,10 +49,23 @@ $Root = $PSScriptRoot
 . (Join-Path $Root 'ConfigHelpers.ps1')
 $ConfigPath = Join-Path $Root 'config.json'
 $Cfg = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$presetConfig = $null
+if ($Preset) {
+    . (Join-Path $Root 'src/PresetProfiles.ps1')
+    $presetProfile = Get-IUKPresetByName -StorePath (Join-Path $Root 'presets.json') -Name $Preset
+    if (-not $presetProfile) { throw "未知的预设 / Unknown preset '$Preset'." }
+    $presetConfig = $presetProfile.Config
+    if (-not $PSBoundParameters.ContainsKey('Engine')) { $Engine = [string]$presetConfig.engine }
+}
 if (-not $Engine) { $Engine = [string]$Cfg.engine }
 
 if ($Engine -notin 'ncnn','magpie','anime4kcpp','comfyui','realcugan') {
     throw "无效的引擎 / Invalid engine setting '$Engine' in $ConfigPath. Use ncnn, magpie, anime4kcpp, comfyui or realcugan."
+}
+$presetEngine = if ($presetConfig) { $presetConfig.$Engine }
+if ($presetEngine) {
+    if (-not $PSBoundParameters.ContainsKey('Scale')) { $Scale = [string]$presetEngine.scale }
+    if (-not $PSBoundParameters.ContainsKey('Model')) { $Model = [string]$presetEngine.model }
 }
 $parameterGroups = @(
     @{ Names = 'AcProcessor','AcDevice','AcBatchSize','ExistingOutput'; Engines = 'anime4kcpp' }
@@ -73,8 +89,28 @@ if (-not $InputPath -and -not ($Engine -eq 'comfyui' -and $ComfyManifestPath)) {
 }
 if ($Tta -and $NoTta) { throw '参数冲突 / Conflicting parameters: choose either -Tta or -NoTta.' }
 if ($Tile -lt -1) { throw '无效的分块大小 / Invalid -Tile. Use -1 for the default, 0 for auto, or a positive size.' }
+if ($AutoTile -and $Engine -eq 'magpie') {
+    throw '-AutoTile 支持 ncnn、anime4kcpp、realcugan 和 comfyui / -AutoTile supports ncnn, anime4kcpp, realcugan and comfyui.'
+}
+
+function Write-IUKAutoTileEstimate([int]$PlanningScale) {
+    . (Join-Path $Root 'src/TilePlanner.ps1')
+    $dimensions = @{ Width = 1920; Height = 1080 }
+    if ($InputPath) {
+        $source = Get-Item -LiteralPath $InputPath
+        if (-not $source.PSIsContainer) {
+            $dimensions = Get-IUKImageDimensions -Path $source.FullName
+        }
+    }
+    $budget = if ($VramGB -gt 0) { $VramGB } else { 4 }
+    $plan = Get-IUKUpscalePlan -Width $dimensions.Width -Height $dimensions.Height -Engine $Engine -Scale $PlanningScale -VramGb $budget
+    Write-Host "AutoTile estimate ($($dimensions.Width)x$($dimensions.Height), ${PlanningScale}x, $budget GB budget)"
+    [pscustomobject]$plan | Format-List -Property '*tile*','*peak*','*vram*' | Out-Host
+}
+
 if ($Engine -eq 'anime4kcpp') {
     if ($Scale -and $Scale -notin 'auto','2') { throw 'Anime4KCPP 仅支持 2× / Anime4KCPP accepts -Scale 2 or auto.' }
+    if ($AutoTile) { Write-IUKAutoTileEstimate 2 }
     $acParams = @{ InputPath=$InputPath; Device=$AcDevice; DryRun=$DryRun }
     if ($OutputPath) { $acParams.OutputPath=$OutputPath }
     if ($LogPath) { $acParams.LogPath=$LogPath }
@@ -134,16 +170,26 @@ if ($Engine -eq 'comfyui') {
         foreach ($k in $ComfyParams.Keys) { $mergedComfyParams[$k] = $ComfyParams[$k] }
     }
     if ($mergedComfyParams.Count -gt 0) { $comfyParamsSplat.WorkflowParams = $mergedComfyParams }
+    if ($AutoTile) {
+        $planningScale = if ($mergedComfyParams['scale'] -in 2,3,4) { [int]$mergedComfyParams['scale'] } else { 2 }
+        Write-IUKAutoTileEstimate $planningScale
+    }
     & (Join-Path $Root 'ComfyUI.ps1') @comfyParamsSplat
     return
 }
 if ($Engine -eq 'realcugan') {
+    if ($AutoTile) {
+        $planningScale = if ($Scale -and $Scale -ne 'auto') { $Scale } else { $Cfg.realcugan.scale }
+        if ($planningScale -notin 2,3,4) { $planningScale = 2 }
+        Write-IUKAutoTileEstimate $planningScale
+    }
     $rcParams = @{ InputPath = $InputPath; DryRun = $DryRun }
     if ($OutputPath) { $rcParams.OutputPath = $OutputPath }
     if ($LogPath) { $rcParams.LogPath = $LogPath }
     if ($Model) { $rcParams.Model = $Model }
     if ($Scale -and $Scale -ne 'auto') { $rcParams.Scale = $Scale }
     if ($PSBoundParameters.ContainsKey('NoiseLevel')) { $rcParams.NoiseLevel = $NoiseLevel }
+    elseif ($presetEngine -and $null -ne $presetEngine.noise_level) { $rcParams.NoiseLevel = $presetEngine.noise_level }
     if ($Tile -ge 0) { $rcParams.Tile = $Tile }
     if ($PSBoundParameters.ContainsKey('SyncGap')) { $rcParams.SyncGap = $SyncGap }
     if ($Gpu) { $rcParams.Gpu = $Gpu }
@@ -174,6 +220,7 @@ if (-not $Format) { $Format = [string]$n.format }
 if ($Tile -lt 0) { $Tile = [int]$n.tile }
 if ($Scale -eq 'auto' -or [string]::IsNullOrWhiteSpace($Scale)) { $Scale = Detect-Scale $Model }
 if ($Scale -notin '2','3','4') { throw 'NCNN 仅支持 2×、3×、4× / NCNN accepts -Scale auto, 2, 3 or 4.' }
+if ($AutoTile) { Write-IUKAutoTileEstimate ([int]$Scale) }
 if ($Format -notin 'png','jpg','webp') { throw '无效的输出格式 / Invalid NCNN -Format. Use png, jpg or webp.' }
 if ($Tile -ne 0 -and $Tile -lt 32) { throw 'NCNN 分块大小须为 0 或至少 32 / NCNN -Tile must be 0 or at least 32.' }
 if ($Gpu -and $Gpu -ne 'auto' -and $Gpu -notmatch '\A[0-9]+(?:,[0-9]+)*\z') {

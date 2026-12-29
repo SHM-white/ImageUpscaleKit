@@ -65,6 +65,10 @@ ComfyUI 需独立安装。GUI 中切换到 `comfyui`，输入已运行实例的 
 
 `-OutputPath` 省略时按引擎生成相邻的输出文件或目录。Anime4KCPP 的 `-AcBatchSize` 为 1–256，控制每个原生进程收到的图数。两个 Vulkan 后端可用 `-Tile`、`-Gpu`、`-Threads`、`-Format` 和 `-Tta`，NCNN 另支持 `-NoTta`。ComfyUI 的倍率、自定义节点参数和权重名称通过映射支持的 `-ComfyParamsJson` 键传入。使用本机配置中的实例时，可用 `-ComfyInstance` 选取实例。
 
+- `-Preset <Name>` 加载命名预设，为未显式传入的引擎、倍率、模型和降噪参数提供默认值。
+- `-AutoTile` 在运行前显示建议分块大小和预估峰值显存，支持 NCNN、Anime4KCPP、Real-CUGAN 和 ComfyUI。显存预算默认为 4 GB，可用 `-VramGB <GB>` 指定。目录输入按 1920×1080 估算。
+- GUI 工具按钮包括「VRAM 分块估算」、「日志分析」、「画质对比」和「任务清单」。
+
 ### Magpie 模式与隔离
 
 `mode` 优先从 `bin\magpie\config\config.json` 读取缩放方案，也可读取 `magpie_modes.json` 的备用方案。 `family` 对 `effects\**\*.hlsl` 按 `_US/_S/_M/_L/_VL/_UL` 等档位归类。 `effect` 直接选单个 HLSL。修改 Magpie 方案或增加 HLSL 后，在 GUI 刷新列表。
