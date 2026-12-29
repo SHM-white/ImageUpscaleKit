@@ -499,6 +499,29 @@ function Show-IUKConfigValidationDialog([System.Windows.Forms.Form]$Owner, [stri
         }
 }
 
+function Show-IUKBenchmarkDiffDialog([System.Windows.Forms.Form]$Owner, [string]$KitRoot) {
+    $ErrorActionPreference = 'Stop'
+    $benchmarkDiffScript = Join-Path $KitRoot 'src\BenchmarkDiff.ps1'
+    if (-not (Test-Path -LiteralPath $benchmarkDiffScript -PathType Leaf)) { throw '未找到 BenchmarkDiff.ps1。' }
+    . $benchmarkDiffScript
+
+    Show-IUKPathToolDialog -Owner $Owner -Title '基准对比' -PathLabels @('基线 CSV', '当前 CSV') `
+        -FileFilter '基准 CSV|*.csv' -ActionText '开始对比' `
+        -Instructions '请选择基线和当前的基准 CSV 文件。' -RunTool {
+            param([System.IO.FileSystemInfo[]]$Paths)
+            foreach ($path in $Paths) {
+                if ($path -isnot [System.IO.FileInfo] -or $path.Extension -ne '.csv') {
+                    throw '请选择基准 CSV 文件。'
+                }
+            }
+
+            $baselineRows = @(Import-IUKBenchmarkRows -Path $Paths[0].FullName)
+            $candidateRows = @(Import-IUKBenchmarkRows -Path $Paths[1].FullName)
+            $diff = Compare-IUKBenchmarkRuns -BaselineRows $baselineRows -CandidateRows $candidateRows
+            (Format-IUKBenchmarkDiffMarkdown -Diff $diff) -split '\r?\n'
+        }
+}
+
     $allCfg = Get-IUKConfig -Root $Root
     $cfg = Load-IUKGuiConfig $allCfg
 
@@ -596,12 +619,14 @@ function Show-IUKConfigValidationDialog([System.Windows.Forms.Form]$Owner, [stri
     $btnQuality = New-TopBtn '画质对比' 80
     $btnManifest = New-TopBtn '任务清单' 80
     $btnConfigValidation = New-TopBtn '配置检查' 80
+    $btnBenchmarkDiff = New-TopBtn '基准对比' 80
 
     $topBar.Controls.AddRange(@(
         $btnImportFiles, $btnImportDir, $btnClearQueue,
         $lblEngine, $cmbEngine,
         $lblPreset, $cmbPreset, $btnApplyPreset,
-        $btnStart, $btnSetup, $btnModelMgr, $btnTilePlanner, $btnLogAnalyzer, $btnQuality, $btnManifest, $btnConfigValidation
+        $btnStart, $btnSetup, $btnModelMgr, $btnTilePlanner,
+        $btnLogAnalyzer, $btnQuality, $btnManifest, $btnConfigValidation, $btnBenchmarkDiff
     ))
 
     # --- Bottom Bar (TableLayoutPanel prevents off-screen overflow at any window width/DPI) ---
@@ -972,6 +997,12 @@ function Show-IUKConfigValidationDialog([System.Windows.Forms.Form]$Owner, [stri
             [void][System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, '配置检查', 'OK', 'Warning')
         }
     })
+    $btnBenchmarkDiff.Add_Click({
+        try { Show-IUKBenchmarkDiffDialog $form $Root }
+        catch {
+            [void][System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, '基准对比', 'OK', 'Warning')
+        }
+    })
     $chkAutoOut.Add_CheckedChanged({ & $updateEnginePanels })
     $btnBrowseOut.Add_Click({
         $d = Select-IUKFolderDialog $form $txtOutDir.Text
@@ -1055,6 +1086,7 @@ function Show-IUKConfigValidationDialog([System.Windows.Forms.Form]$Owner, [stri
             QualityButton = $btnQuality
             ManifestButton = $btnManifest
             ConfigValidationButton = $btnConfigValidation
+            BenchmarkDiffButton = $btnBenchmarkDiff
             PreviewCommandButton = $btnPreviewCommand
             ExportReportButton = $btnExportReport
         }
