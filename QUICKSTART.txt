@@ -9,7 +9,7 @@ ImageUpscaleKit 三分钟速查
 
 2. 一键 GUI
    双击 Run-GUI.cmd。拖入图片或文件夹 → 选引擎和预设 → 选输出 → 开始处理。
-   GUI 工具按钮：VRAM 分块估算、日志分析、画质对比、任务清单。
+   GUI 工具按钮：VRAM 分块估算、日志分析、画质对比、任务清单、配置检查、基准对比、存为预设。
    Anime4KCPP 默认 CUDA，无 CUDA 可选 auto 或 CPU。
    结果可在左侧比较。调整参数后可重新排队。
    Magpie 需要解锁桌面，运行期间保持窗口前台交给桥接程序。
@@ -30,6 +30,7 @@ ImageUpscaleKit 三分钟速查
    示例可用 -InputPath 和 -OutputDirectory 指定路径，-ShowJson 显示完整配置报告和计划。
 
 5. 校验配置
+   .\Upscale.ps1 -ConfigCheck
    pwsh -NoProfile -File .\Validate-KitConfig.ps1
    增加 -Json 可取结构化报告，增加 -Strict 会将仅有警告的结果标为退出码 2。
    通过为 0，存在错误为 1。详细字段与示例见 README.md。
@@ -38,6 +39,18 @@ ImageUpscaleKit 三分钟速查
    config.json 保留通用参数和相对仓库的路径。
    将 config.local.example.json 复制成 config.local.json 并填本机 ComfyUI
    路径、API 地址、active_instance 和需要的 ui.output_dir。此文件已被 Git 忽略。
+
+7. 基准对比与 Markdown 报告
+   .\Benchmark.ps1 -CompareWith '.\baseline\benchmark_results.csv' -MdOut '.\reports\benchmark_diff.md'
+   基准 CSV 应来自同倍率评测。
+   .\Plan-Upscale.ps1 -Path '.\examples\预览 样图.png' -MdOut '.\reports\plan.md'
+   .\Evaluate-Quality.ps1 -ReferenceDir '.\reference' -UpscaledDir '.\output' -MdOut '.\reports\quality.md'
+   .\Run-JobManifest.ps1 -ManifestPath '.\jobs.json' -MdOut '.\reports\jobs.md'
+
+8. 导出和导入预设
+   .\Manage-Presets.ps1 -ExportJson '.\backup\presets.json'
+   .\Manage-Presets.ps1 -ImportJson '.\backup\presets.json'
+   导入会合并预设并更新同名项。
 
 常用入口：GUI「权重/模型管理」、独立 ImageComparator.ps1、Benchmark.ps1。
 配方：examples\RECIPES.zh-CN.md。失败时从终端报错给出的日志路径开始排查。
