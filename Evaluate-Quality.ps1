@@ -6,7 +6,7 @@ param(
     [double]$MinPsnrY = 28.0,
     [double]$MinSsimY = 0.85,
     [string]$CsvOut,
-    [string]$MdOut,
+    [string]$MdOut = '',
     [switch]$Json,
     [switch]$Strict
 )
@@ -21,7 +21,13 @@ if ($CsvOut) {
 if ($MdOut -or -not $Json) {
     $markdown = Format-IUKQualityMarkdown -Evaluation $evaluation
     if ($MdOut) {
-        Set-Content -LiteralPath $MdOut -Value $markdown -Encoding utf8
+        try {
+            $markdownPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($MdOut)
+            [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($markdownPath))
+            [System.IO.File]::WriteAllLines($markdownPath, [string[]]$markdown, [System.Text.UTF8Encoding]::new($false))
+        } catch {
+            Write-Error -ErrorRecord $_ -ErrorAction Continue
+        }
     }
 }
 if ($Json) {

@@ -126,3 +126,11 @@ ImageUpscaleKit/
 ```
 
 [三分钟速查](QUICKSTART.txt) · [场景配方](examples/RECIPES.zh-CN.md) · [Benchmark 指南](docs/Benchmark-Guide.md) · [SwinIR、HAT 和 Real-CUGAN 指南](docs/SwinIR-HAT-RealCUGAN-Guide.md) · [USDU 与 SUPIR 指南](docs/USDU-SUPIR-Guide.md) · [v5 更新日志](CHANGELOG-v5.md)
+
+## Markdown 报告
+
+- `.\Plan-Upscale.ps1 -Path <image> -MdOut <path>` 保存批量放大计划和逐图建议。
+- `.\Evaluate-Quality.ps1 -ReferenceDir <dir> -UpscaledDir <dir> -MdOut <path>` 保存质量评估报告。
+- `.\Run-JobManifest.ps1 -ManifestPath <file> -MdOut <path>` 保存任务统计和错误信息。
+
+`-MdOut` 可与 `-Json` 一起使用。脚本会创建缺少的父目录，并以 UTF-8 无 BOM 写入报告。

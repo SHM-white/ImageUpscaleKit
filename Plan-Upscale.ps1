@@ -6,7 +6,8 @@ param(
     [ValidateSet(2, 3, 4)][int]$Scale = 2,
     [double]$VramGb = 8,
     [ValidateSet('fp16', 'fp32')][string]$Precision = 'fp16',
-    [switch]$Json
+    [switch]$Json,
+    [string]$MdOut = ''
 )
 
 . (Join-Path $PSScriptRoot 'src/TilePlanner.ps1')
@@ -18,9 +19,7 @@ try {
     exit 1
 }
 
-if ($Json) {
-    $summary | ConvertTo-Json -Depth 6
-} else {
+if ($MdOut -or -not $Json) {
     $rows = foreach ($item in $summary.Items) {
         if ($item.Ok) {
             $plan = $item.Plan
@@ -34,12 +33,51 @@ if ($Json) {
                 Note = $plan.Warning
             }
         } else {
-            [pscustomobject]@{ Path = $item.Path; Note = $item.Error }
+            [pscustomobject]@{
+                Path = $item.Path
+                Input = $null
+                Output = $null
+                Tile = $null
+                Batch = $null
+                'Untiled MB' = $null
+                Note = $item.Error
+            }
         }
     }
-    $rows | Format-Table Path, Input, Output, Tile, Batch, 'Untiled MB', Note -AutoSize -Wrap | Out-String
-    '{0} {1}x ({2}) | Worst-case tile {3} | Safe batch {4} | Failed {5}' -f
+    $planSummary = '{0} {1}x ({2}) | Worst-case tile {3} | Safe batch {4} | Failed {5}' -f
         $Engine, $Scale, $Precision, $summary.WorstCaseTile, $summary.SafeBatchSize, $summary.FailedCount
+}
+
+if ($Json) {
+    $summary | ConvertTo-Json -Depth 6
+} else {
+    $rows | Format-Table Path, Input, Output, Tile, Batch, 'Untiled MB', Note -AutoSize -Wrap | Out-String
+    $planSummary
+}
+
+if ($MdOut) {
+    $markdown = @(
+        '# Upscale plan'
+        ''
+        $planSummary
+        ''
+        '| Path | Input | Output | Tile | Batch | Untiled MB | Note |'
+        '| --- | --- | --- | --- | --- | --- | --- |'
+        foreach ($row in $rows) {
+            $cells = $row.Path, $row.Input, $row.Output, $row.Tile, $row.Batch, $row.'Untiled MB', $row.Note
+            $escapedCells = foreach ($cell in $cells) {
+                ([string]$cell) -replace '([\\`*_\[\]<>|])', '\$1' -replace '\r\n|\r|\n', ' '
+            }
+            '| {0} |' -f ($escapedCells -join ' | ')
+        }
+    )
+    try {
+        $markdownPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($MdOut)
+        [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($markdownPath))
+        [System.IO.File]::WriteAllLines($markdownPath, [string[]]$markdown, [System.Text.UTF8Encoding]::new($false))
+    } catch {
+        Write-Error -ErrorRecord $_ -ErrorAction Continue
+    }
 }
 
 if ($summary.FailedCount -eq 0) { exit 0 }
