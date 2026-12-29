@@ -266,7 +266,8 @@ function Show-IUKPathToolDialog(
     [string]$ActionText,
     [string]$Instructions,
     [scriptblock]$RunTool,
-    [string[]]$InitialPaths = @()
+    [string[]]$InitialPaths = @(),
+    [switch]$FoldersOnly
 ) {
     $dialog = [System.Windows.Forms.Form]::new()
     try {
@@ -281,7 +282,7 @@ function Show-IUKPathToolDialog(
         $grid = [System.Windows.Forms.TableLayoutPanel]::new()
         $grid.Dock = 'Fill'
         $grid.Padding = [System.Windows.Forms.Padding]::new(12)
-        $grid.ColumnCount = if ($AllowFolders) { 4 } else { 3 }
+        $grid.ColumnCount = if ($AllowFolders -and -not $FoldersOnly) { 4 } else { 3 }
         $grid.RowCount = $PathLabels.Count + 2
         [void]$grid.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new('AutoSize'))
         [void]$grid.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new('Percent', 100))
@@ -328,20 +329,22 @@ function Show-IUKPathToolDialog(
             if ($row -lt $InitialPaths.Count) { $inputBox.Text = $InitialPaths[$row] }
             $grid.Controls.Add($inputBox, 1, $row)
 
-            $fileButton = [System.Windows.Forms.Button]::new()
-            $fileButton.Text = '选文件…'
-            $fileButton.AutoSize = $true
-            $fileButton.Tag = $inputBox
-            $fileButton.Add_Click($selectFile)
-            $grid.Controls.Add($fileButton, 2, $row)
+            if (-not $FoldersOnly) {
+                $fileButton = [System.Windows.Forms.Button]::new()
+                $fileButton.Text = '选文件…'
+                $fileButton.AutoSize = $true
+                $fileButton.Tag = $inputBox
+                $fileButton.Add_Click($selectFile)
+                $grid.Controls.Add($fileButton, 2, $row)
+            }
 
-            if ($AllowFolders) {
+            if ($AllowFolders -or $FoldersOnly) {
                 $folderButton = [System.Windows.Forms.Button]::new()
                 $folderButton.Text = '选文件夹…'
                 $folderButton.AutoSize = $true
                 $folderButton.Tag = $inputBox
                 $folderButton.Add_Click($selectFolder)
-                $grid.Controls.Add($folderButton, 3, $row)
+                $grid.Controls.Add($folderButton, ($grid.ColumnCount - 1), $row)
             }
             $inputBox
         })
@@ -565,6 +568,36 @@ function Show-IUKBenchmarkDiffDialog([System.Windows.Forms.Form]$Owner, [string]
         }
 }
 
+function Show-IUKWatchPreviewDialog([System.Windows.Forms.Form]$Owner, [string]$KitRoot) {
+    $ErrorActionPreference = 'Stop'
+    $watchScript = Join-Path $KitRoot 'src\WatchFolder.ps1'
+    if (-not (Test-Path -LiteralPath $watchScript -PathType Leaf)) { throw '未找到 WatchFolder.ps1。' }
+    . $watchScript
+
+    Show-IUKPathToolDialog -Owner $Owner -Title '监视预览' -PathLabels @('监视文件夹') -FoldersOnly `
+        -ActionText '扫描预览' -Instructions '选择文件夹以预览当前目录中待处理的图像。扫描为只读。' -RunTool {
+            param([System.IO.FileSystemInfo[]]$Paths)
+            if ($Paths[0] -isnot [System.IO.DirectoryInfo]) { throw '请选择监视文件夹。' }
+            $watchPath = $Paths[0].FullName
+            $preview = Invoke-IUKWatchPass -WatchDir $watchPath -OutputDir $watchPath -DryRun -StabilityWaitMs 0 `
+                -WarningAction SilentlyContinue -WarningVariable watchWarnings
+
+            "监视文件夹：$watchPath"
+            "待处理：$($preview.Processed.Count)    跳过：$($preview.Skipped.Count)    失败：$($preview.Failed.Count)"
+            ''
+            if ($preview.Processed.Count) {
+                foreach ($entry in $preview.Processed) { [System.IO.Path]::GetFileName($entry.source) }
+            } else {
+                '当前没有待处理的图像。'
+            }
+            if ($watchWarnings) {
+                ''
+                '扫描警告'
+                foreach ($warning in $watchWarnings) { $warning.Message }
+            }
+        }
+}
+
     $allCfg = Get-IUKConfig -Root $Root
     $cfg = Load-IUKGuiConfig $allCfg
 
@@ -664,13 +697,14 @@ function Show-IUKBenchmarkDiffDialog([System.Windows.Forms.Form]$Owner, [string]
     $btnManifest = New-TopBtn '任务清单' 80
     $btnConfigValidation = New-TopBtn '配置检查' 80
     $btnBenchmarkDiff = New-TopBtn '基准对比' 80
+    $btnWatchPreview = New-TopBtn '监视预览' 80
 
     $topBar.Controls.AddRange(@(
         $btnImportFiles, $btnImportDir, $btnClearQueue,
         $lblEngine, $cmbEngine,
         $lblPreset, $cmbPreset, $btnApplyPreset, $btnSavePreset,
         $btnStart, $btnSetup, $btnModelMgr, $btnTilePlanner,
-        $btnLogAnalyzer, $btnQuality, $btnManifest, $btnConfigValidation, $btnBenchmarkDiff
+        $btnLogAnalyzer, $btnQuality, $btnManifest, $btnConfigValidation, $btnBenchmarkDiff, $btnWatchPreview
     ))
 
     # --- Bottom Bar (TableLayoutPanel prevents off-screen overflow at any window width/DPI) ---
@@ -1126,6 +1160,12 @@ function Show-IUKBenchmarkDiffDialog([System.Windows.Forms.Form]$Owner, [string]
         try { Show-IUKBenchmarkDiffDialog $form $Root }
         catch {
             [void][System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, '基准对比', 'OK', 'Warning')
+        }
+    })
+    $btnWatchPreview.Add_Click({
+        try { Show-IUKWatchPreviewDialog $form $Root }
+        catch {
+            [void][System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, '监视预览', 'OK', 'Warning')
         }
     })
     $chkAutoOut.Add_CheckedChanged({ & $updateEnginePanels })

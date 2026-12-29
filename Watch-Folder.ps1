@@ -12,7 +12,8 @@ param(
     [switch]$DryRun,
     [switch]$Once,
     [int]$MaxPasses = 0,
-    [string]$Preset = ''
+    [string]$Preset = '',
+    [string]$MdOut
 )
 
 if ($Preset -ne '') {
@@ -49,10 +50,60 @@ if ($Preset -ne '') {
 }
 $passes = [System.Collections.Generic.List[object]]::new()
 $failedCount = 0
+$reportPath = $null
+if (-not [string]::IsNullOrWhiteSpace($MdOut)) {
+    try {
+        $provider = $drive = $null
+        $reportPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($MdOut, [ref]$provider, [ref]$drive)
+        if ($provider.Name -ne 'FileSystem') { throw 'The report path must be on the file system.' }
+        $stateFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StatePath)
+        if ($reportPath -eq $stateFile) { throw 'The report path must differ from the watch state path.' }
+    } catch {
+        Write-Warning "Could not use Markdown report path '$MdOut': $($_.Exception.Message)"
+        $reportPath = $null
+    }
+}
+
+if ($reportPath) {
+    $reportDirectory = [System.IO.Path]::GetDirectoryName($reportPath)
+    $reportEncoding = [System.Text.UTF8Encoding]::new($false)
+    $mode = if ($DryRun) { 'Dry run' } else { 'Watch' }
+    $processedLabel = if ($DryRun) { 'Ready to process' } else { 'Processed' }
+    $processedCount = $skippedCount = 0
+    $reportWriteFailed = $false
+}
+
 do {
     $pass = Invoke-IUKWatchPass @passParams -Recurse:$Recurse -DryRun:$DryRun
     $passes.Add($pass)
     $failedCount += $pass.Failed.Count
+
+    if ($reportPath) {
+        $processedCount += $pass.Processed.Count
+        $skippedCount += $pass.Skipped.Count
+        $report = @(
+            '# Watch folder summary'
+            ''
+            ('- Watch folder: `{0}`' -f $WatchDir)
+            ('- Output folder: `{0}`' -f $OutputDir)
+            "- Mode: $mode"
+            "- Completed passes: $($passes.Count)"
+            "- ${processedLabel}: $processedCount"
+            "- Skipped: $skippedCount"
+            "- Failed: $failedCount"
+            ''
+        ) -join [Environment]::NewLine
+        try {
+            [void][System.IO.Directory]::CreateDirectory($reportDirectory)
+            [System.IO.File]::WriteAllText($reportPath, $report, $reportEncoding)
+            $reportWriteFailed = $false
+        } catch {
+            if (-not $reportWriteFailed) {
+                Write-Warning "Could not write Markdown report '$reportPath': $($_.Exception.Message)"
+            }
+            $reportWriteFailed = $true
+        }
+    }
 
     if ($Once -or ($MaxPasses -gt 0 -and $passes.Count -ge $MaxPasses)) {
         break
