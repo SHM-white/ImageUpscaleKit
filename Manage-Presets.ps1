@@ -21,7 +21,9 @@ param(
     [Parameter(ParameterSetName = 'Action')]
     [string]$MdOut = '',
     [Parameter(ParameterSetName = 'Action')]
-    [string]$CompareTo = ''
+    [string]$CompareTo = '',
+    [Parameter(ParameterSetName = 'Action')]
+    [string]$CsvOut = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -88,6 +90,40 @@ try {
             $presets = Get-IUKPresetStore -StorePath $StorePath
             foreach ($entry in $presets.GetEnumerator()) {
                 $entry.Value
+            }
+
+            if ($CsvOut) {
+                try {
+                    $csvPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CsvOut)
+                    [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($csvPath))
+
+                    if ($presets.psbase.Count -eq 0) {
+                        Set-Content -LiteralPath $csvPath -Value '"Name","Description","Config"' -Encoding utf8NoBOM -ErrorAction Stop
+                    } else {
+                        $csvRows = foreach ($entry in $presets.GetEnumerator()) {
+                            $preset = $entry.Value
+                            $columnNames = if ($preset -is [System.Collections.IDictionary]) {
+                                $preset.psbase.Keys
+                            } else {
+                                $preset.PSObject.Properties.Name
+                            }
+
+                            $row = [ordered]@{}
+                            foreach ($columnName in $columnNames) {
+                                $value = $preset.$columnName
+                                if ($value -is [System.Management.Automation.PSCustomObject] -or
+                                    ($value -is [System.Collections.IEnumerable] -and $value -isnot [string])) {
+                                    $value = ConvertTo-Json -InputObject $value -Depth 6 -Compress
+                                }
+                                $row[$columnName] = $value
+                            }
+                            [pscustomobject]$row
+                        }
+                        $csvRows | Export-Csv -LiteralPath $csvPath -NoTypeInformation -Encoding utf8NoBOM -ErrorAction Stop
+                    }
+                } catch {
+                    Write-Error -ErrorRecord $_ -ErrorAction Continue
+                }
             }
         }
         'show' {
