@@ -3,7 +3,8 @@
 param(
     [switch]$Json,
     [switch]$Strict,
-    [string]$MdOut
+    [string]$MdOut,
+    [string]$CsvOut = ''
 )
 
 . (Join-Path $PSScriptRoot 'ConfigHelpers.ps1')
@@ -561,6 +562,21 @@ if ($MdOut) {
         [IO.File]::WriteAllLines($reportPath, [string[]]$report, [System.Text.UTF8Encoding]::new($false))
     } catch {
         Write-Verbose "无法写入 Markdown 报告 '$MdOut'：$($_.Exception.Message)"
+    }
+}
+
+if ($CsvOut) {
+    try {
+        $csvPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CsvOut)
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($csvPath))
+        if ($issues.Count -eq 0) {
+            '"severity","file","field","code","message"' | Set-Content -LiteralPath $csvPath -Encoding utf8NoBOM -ErrorAction Stop
+        } else {
+            $issues | Select-Object severity, file, field, code, message |
+                Export-Csv -LiteralPath $csvPath -NoTypeInformation -Encoding utf8NoBOM -ErrorAction Stop
+        }
+    } catch {
+        Write-Error -ErrorRecord $_ -ErrorAction Continue
     }
 }
 

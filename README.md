@@ -147,6 +147,7 @@ ImageUpscaleKit/
 - `.\Evaluate-Quality.ps1 -ReferenceDir <dir> -UpscaledDir <dir> -MdOut <path>` 保存质量评估报告。
 - `.\Run-JobManifest.ps1 -ManifestPath <file> -MdOut <path>` 保存任务统计和错误信息。可用 `-CsvOut <path>` 导出逐任务 CSV。
 - `.\Analyze-RunLogs.ps1 -Path <file> -CsvOut <path>` 将运行日志导出为 UTF-8 无 BOM CSV。
+- `.\Validate-KitConfig.ps1 -CsvOut <path>` 将配置检查发现的问题导出为 UTF-8 无 BOM CSV。
 - `.\Manage-Presets.ps1 -Action list -MdOut <path>` 保存预设列表。可用 `-Action show -Name <name>` 保存单个预设的详情。
 - `.\Manage-Presets.ps1 -Action diff -Name <A> -CompareTo <B> -MdOut <path>` 并排比较两个预设的配置并保存报告。
 
