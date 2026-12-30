@@ -8,7 +8,8 @@ param(
     [string]$CsvOut,
     [string]$MdOut = '',
     [switch]$Json,
-    [switch]$Strict
+    [switch]$Strict,
+    [string]$JsonOut = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -30,8 +31,23 @@ if ($MdOut -or -not $Json) {
         }
     }
 }
+if ($Json -or $JsonOut) {
+    $jsonText = $evaluation | ConvertTo-Json -Depth 5
+}
+if ($JsonOut) {
+    try {
+        $jsonPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($JsonOut)
+        $jsonDirectory = [System.IO.Path]::GetDirectoryName($jsonPath)
+        if ($jsonDirectory) {
+            [void][System.IO.Directory]::CreateDirectory($jsonDirectory)
+        }
+        [System.IO.File]::WriteAllText($jsonPath, $jsonText, [System.Text.UTF8Encoding]::new($false))
+    } catch {
+        Write-Error -ErrorRecord $_ -ErrorAction Continue
+    }
+}
 if ($Json) {
-    $evaluation | ConvertTo-Json -Depth 5
+    $jsonText
 } else {
     $markdown
 }
