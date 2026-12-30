@@ -7,7 +7,8 @@ param(
     [string]$WriteChecksumPath,
     [switch]$Json,
     [string]$MdOut = '',
-    [string]$CsvOut = ''
+    [string]$CsvOut = '',
+    [string]$JsonOut = ''
 )
 
 . (Join-Path $PSScriptRoot 'src/JobManifest.ps1')
@@ -21,8 +22,15 @@ if ($PSBoundParameters.ContainsKey('WriteChecksumPath')) {
 }
 
 $summary = Invoke-IUKJobManifestPlan @planParameters
+if ($Json -or $JsonOut) {
+    $jsonParameters = @{ Depth = 8 }
+    if (-not $Json) {
+        $jsonParameters.WarningAction = 'Ignore'
+    }
+    $jsonText = $summary | ConvertTo-Json @jsonParameters
+}
 if ($Json) {
-    $summary | ConvertTo-Json -Depth 8
+    $jsonText
 } else {
     $summary | Format-Table JobCount, PlannedCount, FailedCount, DryRun, Ok -AutoSize
     foreach ($message in $summary.Errors) {
@@ -70,6 +78,19 @@ if ($CsvOut) {
                 Expression = { if ($null -ne $_.Plan) { $_.Plan | ConvertTo-Json -Depth 8 -Compress } }
             }, Sha256, Error |
             Export-Csv -LiteralPath $CsvOut -NoTypeInformation -Encoding utf8NoBOM -ErrorAction Stop
+    } catch {
+        Write-Error -ErrorRecord $_ -ErrorAction Continue
+    }
+}
+
+if ($JsonOut) {
+    try {
+        $jsonPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($JsonOut)
+        $jsonDirectory = [System.IO.Path]::GetDirectoryName($jsonPath)
+        if ($jsonDirectory) {
+            [void][System.IO.Directory]::CreateDirectory($jsonDirectory)
+        }
+        [System.IO.File]::WriteAllText($jsonPath, $jsonText, [System.Text.UTF8Encoding]::new($false))
     } catch {
         Write-Error -ErrorRecord $_ -ErrorAction Continue
     }
