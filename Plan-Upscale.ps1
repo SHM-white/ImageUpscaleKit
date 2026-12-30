@@ -8,7 +8,8 @@ param(
     [ValidateSet('fp16', 'fp32')][string]$Precision = 'fp16',
     [switch]$Json,
     [string]$MdOut = '',
-    [string]$CsvOut = ''
+    [string]$CsvOut = '',
+    [string]$JsonOut = ''
 )
 
 . (Join-Path $PSScriptRoot 'src/TilePlanner.ps1')
@@ -49,8 +50,12 @@ if ($MdOut -or $CsvOut -or -not $Json) {
         $Engine, $Scale, $Precision, $summary.WorstCaseTile, $summary.SafeBatchSize, $summary.FailedCount
 }
 
+if ($Json -or $JsonOut) {
+    $jsonText = $summary | ConvertTo-Json -Depth 6
+}
+
 if ($Json) {
-    $summary | ConvertTo-Json -Depth 6
+    $jsonText
 } else {
     $rows | Format-Table Path, Input, Output, Tile, Batch, 'Untiled MB', Note -AutoSize -Wrap | Out-String
     $planSummary
@@ -86,6 +91,19 @@ if ($CsvOut) {
         $csvPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CsvOut)
         [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($csvPath))
         $rows | Export-Csv -LiteralPath $CsvOut -NoTypeInformation -Encoding utf8NoBOM -ErrorAction Stop
+    } catch {
+        Write-Error -ErrorRecord $_ -ErrorAction Continue
+    }
+}
+
+if ($JsonOut) {
+    try {
+        $jsonPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($JsonOut)
+        $jsonDirectory = [System.IO.Path]::GetDirectoryName($jsonPath)
+        if ($jsonDirectory) {
+            [void][System.IO.Directory]::CreateDirectory($jsonDirectory)
+        }
+        [System.IO.File]::WriteAllText($jsonPath, $jsonText, [System.Text.UTF8Encoding]::new($false))
     } catch {
         Write-Error -ErrorRecord $_ -ErrorAction Continue
     }
