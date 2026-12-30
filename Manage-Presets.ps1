@@ -23,10 +23,27 @@ param(
     [Parameter(ParameterSetName = 'Action')]
     [string]$CompareTo = '',
     [Parameter(ParameterSetName = 'Action')]
-    [string]$CsvOut = ''
+    [string]$CsvOut = '',
+    [Parameter(ParameterSetName = 'Action')]
+    [string]$JsonOut = ''
 )
 
 $ErrorActionPreference = 'Stop'
+
+function Save-IUKJsonOut([string]$Path, $Object, [int]$Depth = 6) {
+    try {
+        $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+        $parent = [System.IO.Path]::GetDirectoryName($destination)
+        if ($parent) {
+            $null = [System.IO.Directory]::CreateDirectory($parent)
+        }
+
+        $jsonText = ConvertTo-Json -InputObject $Object -Depth $Depth -WarningAction Stop
+        [System.IO.File]::WriteAllText($destination, $jsonText, [System.Text.UTF8Encoding]::new($false))
+    } catch {
+        Write-Error -ErrorRecord $_ -ErrorAction Continue
+    }
+}
 
 try {
     . (Join-Path $PSScriptRoot 'src/PresetProfiles.ps1')
@@ -313,12 +330,19 @@ try {
         Set-Content -LiteralPath $MdOut -Value $markdown -Encoding utf8NoBOM
     }
 
-    if ($Json) {
+    if ($Json -or $JsonOut) {
+        $jsonResult = $result
         if ($Action -eq 'list') {
-            $result = @($result)
+            $jsonResult = @($result)
         }
 
-        ConvertTo-Json -InputObject $result -Depth 100 -WarningAction Stop
+        if ($JsonOut -and $Action -in @('list', 'show', 'diff')) {
+            Save-IUKJsonOut -Path $JsonOut -Object $jsonResult -Depth 100
+        }
+    }
+
+    if ($Json) {
+        ConvertTo-Json -InputObject $jsonResult -Depth 100 -WarningAction Stop
     } else {
         switch ($Action) {
             'list' {
