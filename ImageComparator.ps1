@@ -3,7 +3,8 @@ param(
     [string[]]$ResultPaths,
     [string]$ManifestPath,
     [switch]$TestMode,
-    [string]$MdOut
+    [string]$MdOut,
+    [string]$CsvOut = ''
 )
 
 function Initialize-IUKComparatorTypes {
@@ -308,7 +309,8 @@ function Show-IUKComparatorWindow {
         [string[]]$ResultPaths,
         [string]$ManifestPath,
         [switch]$TestMode,
-        [string]$MdOut
+        [string]$MdOut,
+        [string]$CsvOut = ''
     )
 
     Initialize-IUKComparatorTypes
@@ -464,6 +466,33 @@ function Show-IUKComparatorWindow {
             }
         }
 
+        if ($CsvOut) {
+            try {
+                $csvPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CsvOut)
+                [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($csvPath))
+
+                $comparisonResults = @(if ($ManifestPath) { $manifestEntries } else { $items })
+                $columns = $comparisonResults | ForEach-Object { $_.PSObject.Properties.Name } | Select-Object -Unique
+                $comparisonResults | ForEach-Object {
+                    $row = [ordered]@{}
+                    foreach ($column in $columns) {
+                        $property = $_.PSObject.Properties[$column]
+                        $value = $null
+                        if ($null -ne $property) {
+                            $value = $property.Value
+                        }
+                        if ($null -ne $value -and $value -isnot [string] -and $value -isnot [ValueType]) {
+                            $value = ConvertTo-Json -InputObject $value -Depth 4 -Compress -ErrorAction Stop -WarningAction SilentlyContinue
+                        }
+                        $row[$column] = $value
+                    }
+                    [pscustomobject]$row
+                } | Export-Csv -LiteralPath $csvPath -NoTypeInformation -Encoding utf8NoBOM -ErrorAction Stop
+            } catch {
+                Write-Error -ErrorRecord $_ -ErrorAction Continue
+            }
+        }
+
         if ($TestMode) {
             $handedOff = $true
             return [pscustomobject]@{
@@ -480,9 +509,9 @@ function Show-IUKComparatorWindow {
 
 if ($MyInvocation.InvocationName -ne '.') {
     if ($TestMode) {
-        $window = Show-IUKComparatorWindow -OriginalPath $OriginalPath -ResultPaths $ResultPaths -ManifestPath $ManifestPath -TestMode -MdOut $MdOut
+        $window = Show-IUKComparatorWindow -OriginalPath $OriginalPath -ResultPaths $ResultPaths -ManifestPath $ManifestPath -TestMode -MdOut $MdOut -CsvOut $CsvOut
         $window.Form.Dispose()
     } else {
-        Show-IUKComparatorWindow -OriginalPath $OriginalPath -ResultPaths $ResultPaths -ManifestPath $ManifestPath -MdOut $MdOut
+        Show-IUKComparatorWindow -OriginalPath $OriginalPath -ResultPaths $ResultPaths -ManifestPath $ManifestPath -MdOut $MdOut -CsvOut $CsvOut
     }
 }

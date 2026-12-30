@@ -143,6 +143,7 @@ ImageUpscaleKit/
 
 ## Markdown 报告
 
+- `.\ImageComparator.ps1 ... -CsvOut <path>` 将图片对比指标导出为 UTF-8 无 BOM CSV。
 - `.\Plan-Upscale.ps1 -Path <image> -MdOut <path>` 保存批量放大计划和逐图建议。 也可使用 `-CsvOut <path>` 导出 UTF-8 CSV。
 - `.\Evaluate-Quality.ps1 -ReferenceDir <dir> -UpscaledDir <dir> -MdOut <path>` 保存质量评估报告。
 - `.\Run-JobManifest.ps1 -ManifestPath <file> -MdOut <path>` 保存任务统计和错误信息。可用 `-CsvOut <path>` 导出逐任务 CSV。
