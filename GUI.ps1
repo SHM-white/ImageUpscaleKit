@@ -701,13 +701,14 @@ function Show-IUKWatchPreviewDialog([System.Windows.Forms.Form]$Owner, [string]$
     $btnConfigValidation = New-TopBtn '配置检查' 80
     $btnBenchmarkDiff = New-TopBtn '基准对比' 80
     $btnWatchPreview = New-TopBtn '监视预览' 80
+    $btnOpenLogs = New-TopBtn '打开日志' 78
 
     $topBar.Controls.AddRange(@(
         $btnImportFiles, $btnImportDir, $btnClearQueue, $btnExportManifest, $btnImportManifest,
         $lblEngine, $cmbEngine,
         $lblPreset, $cmbPreset, $btnApplyPreset, $btnSavePreset,
         $btnStart, $btnSetup, $btnModelMgr, $btnTilePlanner,
-        $btnLogAnalyzer, $btnQuality, $btnManifest, $btnExportPresets, $btnConfigValidation, $btnBenchmarkDiff, $btnWatchPreview
+        $btnLogAnalyzer, $btnQuality, $btnManifest, $btnExportPresets, $btnConfigValidation, $btnBenchmarkDiff, $btnWatchPreview, $btnOpenLogs
     ))
 
     # --- Bottom Bar (TableLayoutPanel prevents off-screen overflow at any window width/DPI) ---
@@ -1139,6 +1140,18 @@ function Show-IUKWatchPreviewDialog([System.Windows.Forms.Form]$Owner, [string]$
         try { Show-IUKLogAnalysisDialog $form $Root }
         catch {
             [void][System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, '日志分析', 'OK', 'Warning')
+        }
+    })
+    $btnOpenLogs.Add_Click({
+        try {
+            $KitRoot = $Root
+            $logDir = Join-Path $KitRoot 'logs' -ErrorAction Stop
+            if (-not (Test-Path -LiteralPath $logDir -PathType Container -ErrorAction Stop)) {
+                New-Item -ItemType Directory -Path $logDir -Force -ErrorAction Stop | Out-Null
+            }
+            Start-Process explorer.exe -ArgumentList @($logDir) -ErrorAction Stop
+        } catch {
+            [void][System.Windows.Forms.MessageBox]::Show($form, "无法打开日志目录。$($_.Exception.Message)", '打开日志', 'OK', 'Warning')
         }
     })
     $btnQuality.Add_Click({
