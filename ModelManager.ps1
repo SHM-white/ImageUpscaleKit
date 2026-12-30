@@ -1,6 +1,8 @@
 param(
     [string]$MdOut,
-    [string]$CsvOut = ''
+    [string]$CsvOut = '',
+    [string]$JsonOut = '',
+    [switch]$Json
 )
 
 function Get-IUKModelRegistry {
@@ -166,6 +168,25 @@ if ($CsvOut) {
         } | Export-Csv -LiteralPath $csvPath -NoTypeInformation -Encoding utf8NoBOM -ErrorAction Stop
     } catch {
         Write-Error -ErrorRecord $_ -ErrorAction Continue
+    }
+}
+
+if ($Json -or $JsonOut) {
+    $statusJson = ConvertTo-Json -InputObject @(Get-IUKModelStatus) -Depth 5
+    if ($Json) {
+        $statusJson
+    }
+    if ($JsonOut) {
+        try {
+            $jsonPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($JsonOut)
+            $parent = [IO.Path]::GetDirectoryName($jsonPath)
+            if ($parent) {
+                [void][IO.Directory]::CreateDirectory($parent)
+            }
+            [IO.File]::WriteAllText($jsonPath, $statusJson, [System.Text.UTF8Encoding]::new($false))
+        } catch {
+            Write-Error -ErrorRecord $_ -ErrorAction Continue
+        }
     }
 }
 
