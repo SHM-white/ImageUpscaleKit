@@ -149,7 +149,7 @@ ImageUpscaleKit/
 - `.\Evaluate-Quality.ps1 -ReferenceDir <dir> -UpscaledDir <dir> -MdOut <path>` 保存质量评估报告。
 - `.\Run-JobManifest.ps1 -ManifestPath <file> -MdOut <path>` 保存任务统计和错误信息。可用 `-CsvOut <path>` 导出逐任务 CSV。
 - `.\Analyze-RunLogs.ps1 -Path <file> -CsvOut <path>` 将运行日志导出为 UTF-8 无 BOM CSV。 可用 `-MdOut <path>` 保存 Markdown 摘要，或用 `-JsonOut <path>` 保存 UTF-8 无 BOM JSON 摘要（无需指定 `-Json`）。
-- `.\Validate-KitConfig.ps1 -CsvOut <path>` 将配置检查发现的问题导出为 UTF-8 无 BOM CSV。
+- `.\Validate-KitConfig.ps1 -CsvOut <path>` 将配置检查发现的问题导出为 UTF-8 无 BOM CSV。可用 `-JsonOut <path>` 保存 UTF-8 无 BOM JSON 报告（无需指定 `-Json`）。
 - `.\Validate-Config.ps1 -CsvOut <path>` 将配置验证的错误和警告导出为 UTF-8 无 BOM CSV。
 - `.\Manage-Presets.ps1 -Action list -MdOut <path>` 保存预设列表。可用 `-Action show -Name <name>` 保存单个预设的详情。 使用 `-Action list -CsvOut <path>` 可导出 UTF-8 CSV。
 - `.\Manage-Presets.ps1 -Action diff -Name <A> -CompareTo <B> -MdOut <path>` 并排比较两个预设的配置并保存报告，也可用 `-CsvOut <path>` 将比较结果导出为 UTF-8 CSV。

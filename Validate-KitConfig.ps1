@@ -4,7 +4,8 @@ param(
     [switch]$Json,
     [switch]$Strict,
     [string]$MdOut,
-    [string]$CsvOut = ''
+    [string]$CsvOut = '',
+    [string]$JsonOut = ''
 )
 
 . (Join-Path $PSScriptRoot 'ConfigHelpers.ps1')
@@ -523,8 +524,8 @@ foreach ($presetFile in $presetFiles) {
 $errorCount = @($issues | Where-Object Severity -eq 'error').Count
 $warningCount = $issues.Count - $errorCount
 $exitCode = if ($errorCount) { 1 } elseif ($Strict -and $warningCount) { 2 } else { 0 }
-if ($Json) {
-    [ordered]@{
+if ($Json -or $JsonOut) {
+    $jsonText = [ordered]@{
         valid = ($exitCode -eq 0)
         strict = $Strict.IsPresent
         errorCount = $errorCount
@@ -532,6 +533,10 @@ if ($Json) {
         filesChecked = @($documents.Keys | Sort-Object)
         issues = $issues.ToArray()
     } | ConvertTo-Json -Depth 6
+}
+
+if ($Json) {
+    $jsonText
 } else {
     foreach ($issue in $issues) {
         '[{0}] {1} {2} ({3}) {4}' -f $issue.severity, $issue.file, $issue.field, $issue.code, $issue.message
@@ -577,6 +582,19 @@ if ($CsvOut) {
         }
     } catch {
         Write-Error -ErrorRecord $_ -ErrorAction Continue
+    }
+}
+
+if ($JsonOut) {
+    try {
+        $jsonPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($JsonOut)
+        $jsonDirectory = [IO.Path]::GetDirectoryName($jsonPath)
+        if ($jsonDirectory) {
+            [void][IO.Directory]::CreateDirectory($jsonDirectory)
+        }
+        [IO.File]::WriteAllText($jsonPath, $jsonText, [System.Text.UTF8Encoding]::new($false))
+    } catch {
+        Write-Verbose "无法写入 JSON 报告 '$JsonOut'：$($_.Exception.Message)"
     }
 }
 
