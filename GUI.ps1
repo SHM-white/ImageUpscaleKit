@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$TestMode
 )
 
@@ -701,7 +701,7 @@ function Show-IUKWatchPreviewDialog([System.Windows.Forms.Form]$Owner, [string]$
     $btnConfigValidation = New-TopBtn '配置检查' 80
     $btnBenchmarkDiff = New-TopBtn '基准对比' 80
     $btnWatchPreview = New-TopBtn '监视预览' 80
-    $btnOpenLogs = New-TopBtn '打开日志' 78
+    $btnTopOpenLogs = New-TopBtn '打开日志' 78
     $btnOpenOutput = New-TopBtn '打开输出' 78
     $btnOpenConfig = New-TopBtn '打开配置' 78
 
@@ -710,7 +710,7 @@ function Show-IUKWatchPreviewDialog([System.Windows.Forms.Form]$Owner, [string]$
         $lblEngine, $cmbEngine,
         $lblPreset, $cmbPreset, $btnApplyPreset, $btnSavePreset,
         $btnStart, $btnSetup, $btnModelMgr, $btnTilePlanner,
-        $btnLogAnalyzer, $btnQuality, $btnManifest, $btnExportPresets, $btnConfigValidation, $btnBenchmarkDiff, $btnWatchPreview, $btnOpenLogs, $btnOpenOutput, $btnOpenConfig
+        $btnLogAnalyzer, $btnQuality, $btnManifest, $btnExportPresets, $btnConfigValidation, $btnBenchmarkDiff, $btnWatchPreview, $btnTopOpenLogs, $btnOpenOutput, $btnOpenConfig
     ))
 
     # --- Bottom Bar (TableLayoutPanel prevents off-screen overflow at any window width/DPI) ---
@@ -1144,7 +1144,7 @@ function Show-IUKWatchPreviewDialog([System.Windows.Forms.Form]$Owner, [string]$
             [void][System.Windows.Forms.MessageBox]::Show($form, $_.Exception.Message, '日志分析', 'OK', 'Warning')
         }
     })
-    $btnOpenLogs.Add_Click({
+    $openLogsHandler = {
         try {
             $KitRoot = $Root
             $logDir = Join-Path $KitRoot 'logs' -ErrorAction Stop
@@ -1155,7 +1155,9 @@ function Show-IUKWatchPreviewDialog([System.Windows.Forms.Form]$Owner, [string]$
         } catch {
             [void][System.Windows.Forms.MessageBox]::Show($form, "无法打开日志目录。$($_.Exception.Message)", '打开日志', 'OK', 'Warning')
         }
-    })
+    }
+    $btnTopOpenLogs.Add_Click($openLogsHandler)
+    $btnOpenLogs.Add_Click($openLogsHandler)
     $btnOpenOutput.Add_Click({
         try {
             $KitRoot = $Root
