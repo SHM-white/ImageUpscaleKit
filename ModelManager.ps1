@@ -1,5 +1,6 @@
 param(
-    [string]$MdOut
+    [string]$MdOut,
+    [string]$CsvOut = ''
 )
 
 function Get-IUKModelRegistry {
@@ -145,6 +146,26 @@ if ($MdOut) {
         [IO.File]::WriteAllLines($reportPath, $lines, [System.Text.UTF8Encoding]::new($false))
     } catch {
         Write-Warning "Could not write model status Markdown: $($_.Exception.Message)" -WarningAction Continue
+    }
+}
+
+if ($CsvOut) {
+    try {
+        $csvPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CsvOut)
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($csvPath))
+        Get-IUKModelStatus | ForEach-Object {
+            $row = [ordered]@{}
+            foreach ($property in $_.PSObject.Properties) {
+                $value = $property.Value
+                if ($null -ne $value -and $value -isnot [string] -and $value -isnot [ValueType]) {
+                    $value = ConvertTo-Json -InputObject $value -Depth 4 -Compress
+                }
+                $row[$property.Name] = $value
+            }
+            [pscustomobject]$row
+        } | Export-Csv -LiteralPath $csvPath -NoTypeInformation -Encoding utf8NoBOM -ErrorAction Stop
+    } catch {
+        Write-Error -ErrorRecord $_ -ErrorAction Continue
     }
 }
 
