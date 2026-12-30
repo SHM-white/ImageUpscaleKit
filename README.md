@@ -68,7 +68,7 @@ ComfyUI 需独立安装。GUI 中切换到 `comfyui`，输入已运行实例的 
 
 - `-Preset <Name>` 加载命名预设，为未显式传入的引擎、倍率、模型和降噪参数提供默认值。
 - `-AutoTile` 在运行前显示建议分块大小和预估峰值显存，支持 NCNN、Anime4KCPP、Real-CUGAN 和 ComfyUI。显存预算默认为 4 GB，可用 `-VramGB <GB>` 指定。目录输入按 1920×1080 估算。
-- `Watch-Folder.ps1` 支持 `-MdOut <path>`，用于保存文件夹监视摘要。
+- `Watch-Folder.ps1` 支持 `-MdOut <path>` 和 `-JsonOut <path>`，分别以 Markdown 和 JSON 保存文件夹监视摘要。
 - GUI 工具按钮包括「VRAM 分块估算」、「日志分析」、「画质对比」、「任务清单」和「预设导出」。顶部工具栏的「打开日志」和「打开输出」分别在文件资源管理器中打开对应目录，「打开配置」选中 `config.json`（文件不存在时打开工具包根目录）。
 
 ### 预设管理

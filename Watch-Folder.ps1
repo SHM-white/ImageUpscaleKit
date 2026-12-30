@@ -13,7 +13,8 @@ param(
     [switch]$Once,
     [int]$MaxPasses = 0,
     [string]$Preset = '',
-    [string]$MdOut
+    [string]$MdOut,
+    [string]$JsonOut
 )
 
 if ($Preset -ne '') {
@@ -69,18 +70,27 @@ if ($reportPath) {
     $reportEncoding = [System.Text.UTF8Encoding]::new($false)
     $mode = if ($DryRun) { 'Dry run' } else { 'Watch' }
     $processedLabel = if ($DryRun) { 'Ready to process' } else { 'Processed' }
-    $processedCount = $skippedCount = 0
     $reportWriteFailed = $false
 }
+
+$writeJsonReport = -not [string]::IsNullOrWhiteSpace($JsonOut)
+if ($writeJsonReport) {
+    $jsonReportEncoding = [System.Text.UTF8Encoding]::new($false)
+    $jsonReportWriteFailed = $false
+}
+$processedCount = $skippedCount = 0
 
 do {
     $pass = Invoke-IUKWatchPass @passParams -Recurse:$Recurse -DryRun:$DryRun
     $passes.Add($pass)
     $failedCount += $pass.Failed.Count
 
-    if ($reportPath) {
+    if ($reportPath -or $writeJsonReport) {
         $processedCount += $pass.Processed.Count
         $skippedCount += $pass.Skipped.Count
+    }
+
+    if ($reportPath) {
         $report = @(
             '# Watch folder summary'
             ''
@@ -102,6 +112,39 @@ do {
                 Write-Warning "Could not write Markdown report '$reportPath': $($_.Exception.Message)"
             }
             $reportWriteFailed = $true
+        }
+    }
+
+    if ($writeJsonReport) {
+        try {
+            $jsonProvider = $jsonDrive = $null
+            $jsonReportPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($JsonOut, [ref]$jsonProvider, [ref]$jsonDrive)
+            if ($jsonProvider.Name -ne 'FileSystem') { throw 'The report path must be on the file system.' }
+            $stateFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StatePath)
+            if ($jsonReportPath -eq $stateFile) { throw 'The report path must differ from the watch state path.' }
+            if ($jsonReportPath -eq $reportPath) { throw 'The JSON report path must differ from the Markdown report path.' }
+
+            $jsonReport = [ordered]@{
+                watch_dir = $WatchDir
+                output_dir = $OutputDir
+                scale = $Scale
+                dry_run = [bool]$DryRun
+                completed_passes = $passes.Count
+                processed_count = $processedCount
+                skipped_count = $skippedCount
+                failed_count = $failedCount
+                updated_at = [DateTime]::UtcNow.ToString('o')
+            } | ConvertTo-Json -Depth 4 -ErrorAction Stop
+
+            $jsonReportDirectory = [System.IO.Path]::GetDirectoryName($jsonReportPath)
+            [void][System.IO.Directory]::CreateDirectory($jsonReportDirectory)
+            [System.IO.File]::WriteAllText($jsonReportPath, $jsonReport, $jsonReportEncoding)
+            $jsonReportWriteFailed = $false
+        } catch {
+            if (-not $jsonReportWriteFailed) {
+                Write-Warning "Could not write JSON report '$JsonOut': $($_.Exception.Message)"
+            }
+            $jsonReportWriteFailed = $true
         }
     }
 
