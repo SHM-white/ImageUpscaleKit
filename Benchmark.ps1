@@ -10,7 +10,8 @@ param(
     [string]$ComfyEndpoint = 'http://127.0.0.1:8188',
     [switch]$EnableLpips,
     [string]$CompareWith = '',
-    [string]$MdOut = ''
+    [string]$MdOut = '',
+    [string]$JsonOut = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -489,6 +490,23 @@ if ($MdOut) {
     $markdownOutputPath = Resolve-IUKFilePath $MdOut
     [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($markdownOutputPath))
     [System.IO.File]::WriteAllText($markdownOutputPath, $exportMarkdown, $markdownEncoding)
+}
+
+if ($JsonOut) {
+    $jsonOutputPath = Resolve-IUKFilePath $JsonOut
+    [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($jsonOutputPath))
+    $jsonPayload = [ordered]@{
+        scale = $Scale
+        outputDir = $OutputDir
+        reportPath = $mdPath
+        htmlPath = $htmlPath
+        comparisonManifestPath = $compManifestPath
+        backendSummaries = @($backendSummaries.ToArray())
+        records = @($records.ToArray())
+        diff = $(if ($CompareWith) { $diff } else { $null })
+    }
+    $jsonText = $jsonPayload | ConvertTo-Json -Depth 6
+    [System.IO.File]::WriteAllText($jsonOutputPath, $jsonText, [System.Text.UTF8Encoding]::new($false))
 }
 
 Write-Host "Benchmark finished. Report: $mdPath | HTML: $htmlPath" -ForegroundColor Green
