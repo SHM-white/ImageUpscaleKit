@@ -703,13 +703,14 @@ function Show-IUKWatchPreviewDialog([System.Windows.Forms.Form]$Owner, [string]$
     $btnWatchPreview = New-TopBtn '监视预览' 80
     $btnOpenLogs = New-TopBtn '打开日志' 78
     $btnOpenOutput = New-TopBtn '打开输出' 78
+    $btnOpenConfig = New-TopBtn '打开配置' 78
 
     $topBar.Controls.AddRange(@(
         $btnImportFiles, $btnImportDir, $btnClearQueue, $btnExportManifest, $btnImportManifest,
         $lblEngine, $cmbEngine,
         $lblPreset, $cmbPreset, $btnApplyPreset, $btnSavePreset,
         $btnStart, $btnSetup, $btnModelMgr, $btnTilePlanner,
-        $btnLogAnalyzer, $btnQuality, $btnManifest, $btnExportPresets, $btnConfigValidation, $btnBenchmarkDiff, $btnWatchPreview, $btnOpenLogs, $btnOpenOutput
+        $btnLogAnalyzer, $btnQuality, $btnManifest, $btnExportPresets, $btnConfigValidation, $btnBenchmarkDiff, $btnWatchPreview, $btnOpenLogs, $btnOpenOutput, $btnOpenConfig
     ))
 
     # --- Bottom Bar (TableLayoutPanel prevents off-screen overflow at any window width/DPI) ---
@@ -1177,6 +1178,18 @@ function Show-IUKWatchPreviewDialog([System.Windows.Forms.Form]$Owner, [string]$
             Start-Process explorer.exe -ArgumentList @($outDir) -ErrorAction Stop
         } catch {
             [void][System.Windows.Forms.MessageBox]::Show($form, "无法打开输出目录。$($_.Exception.Message)", '打开输出', 'OK', 'Warning')
+        }
+    })
+    $btnOpenConfig.Add_Click({
+        try {
+            $cfgPath = Join-Path $Root 'config.json'
+            if ([IO.File]::Exists($cfgPath)) {
+                Start-Process explorer.exe -ArgumentList @("/select,`"$cfgPath`"") -ErrorAction Stop
+            } else {
+                Start-Process explorer.exe -ArgumentList @("`"$Root`"") -ErrorAction Stop
+            }
+        } catch {
+            [void][System.Windows.Forms.MessageBox]::Show($form, "无法打开配置。$($_.Exception.Message)", '打开配置', 'OK', 'Warning')
         }
     })
     $btnQuality.Add_Click({
