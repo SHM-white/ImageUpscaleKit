@@ -5,7 +5,8 @@ param(
     [switch]$CheckFiles,
     [switch]$Json,
     [string]$MdOut,
-    [string]$CsvOut = ''
+    [string]$CsvOut = '',
+    [string]$JsonOut = ''
 )
 
 . (Join-Path $PSScriptRoot 'src\ConfigValidator.ps1')
@@ -13,8 +14,12 @@ param(
 $result = Test-IUKConfigFile -Path $Path -CheckFiles:$CheckFiles
 $status = if ($result.Ok) { 'OK' } else { 'FAIL' }
 $engine = if ($result.Engine) { $result.Engine } else { 'unknown' }
+if ($Json -or $JsonOut) {
+    $jsonText = ConvertTo-Json -InputObject $result -Depth 6
+}
+
 if ($Json) {
-    ConvertTo-Json -InputObject $result -Depth 6
+    Write-Output $jsonText
 } else {
     Write-Output "$status (engine $engine)"
     foreach ($message in $result.Warnings) {
@@ -81,6 +86,19 @@ if ($CsvOut) {
         }
     } catch {
         Write-Error -ErrorRecord $_ -ErrorAction Continue
+    }
+}
+
+if ($JsonOut) {
+    try {
+        $jsonPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($JsonOut)
+        $jsonDirectory = [IO.Path]::GetDirectoryName($jsonPath)
+        if ($jsonDirectory) {
+            [void][IO.Directory]::CreateDirectory($jsonDirectory)
+        }
+        [IO.File]::WriteAllText($jsonPath, $jsonText, [System.Text.UTF8Encoding]::new($false))
+    } catch {
+        Write-Verbose "Could not write JSON report '$JsonOut': $($_.Exception.Message)"
     }
 }
 
