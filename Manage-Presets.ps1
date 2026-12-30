@@ -197,6 +197,42 @@ try {
                 }
             })
 
+            if ($CsvOut) {
+                try {
+                    $csvPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CsvOut)
+                    $null = [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($csvPath))
+
+                    if ($diffs.Count -eq 0) {
+                        Set-Content -LiteralPath $csvPath -Value '"Field","Left","Right","Changed"' -Encoding utf8NoBOM -ErrorAction Stop
+                    } else {
+                        $csvRows = foreach ($diff in $diffs) {
+                            $leftValue = $null
+                            $rightValue = $null
+                            $null = $leftConfig.TryGetValue($diff.Key, [ref]$leftValue)
+                            $null = $rightConfig.TryGetValue($diff.Key, [ref]$rightValue)
+
+                            [pscustomobject]@{
+                                Field = $diff.Key
+                                Left = if ($leftValue -is [System.Collections.IDictionary] -or $leftValue -is [System.Collections.IList]) {
+                                    ConvertTo-Json -InputObject $leftValue -Depth 6 -Compress -WarningAction SilentlyContinue -ErrorAction Stop
+                                } else {
+                                    $diff.Left
+                                }
+                                Right = if ($rightValue -is [System.Collections.IDictionary] -or $rightValue -is [System.Collections.IList]) {
+                                    ConvertTo-Json -InputObject $rightValue -Depth 6 -Compress -WarningAction SilentlyContinue -ErrorAction Stop
+                                } else {
+                                    $diff.Right
+                                }
+                                Changed = $diff.Changed
+                            }
+                        }
+                        $csvRows | Export-Csv -LiteralPath $csvPath -NoTypeInformation -Encoding utf8NoBOM -ErrorAction Stop
+                    }
+                } catch {
+                    Write-Error -ErrorRecord $_ -ErrorAction Continue
+                }
+            }
+
             [pscustomobject]@{
                 Name = $Name
                 CompareTo = $CompareTo
