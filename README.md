@@ -105,7 +105,7 @@ pwsh -NoProfile -File .\examples\Preview-KitDemo.ps1
 
 | 工具 | 入口与产物 |
 | --- | --- |
-| ImageComparator | GUI 内嵌对比器，或 `pwsh -NoProfile -STA -File .\ImageComparator.ps1`。支持并排、分割线、同步视图、100%/200%/400% 与局部 ROI，可导入 Benchmark 清单。脚本支持 `-MdOut <path>`，用于保存对比摘要 |
+| ImageComparator | GUI 内嵌对比器，或 `pwsh -NoProfile -STA -File .\ImageComparator.ps1`。支持并排、分割线、同步视图、100%/200%/400% 与局部 ROI，可导入 Benchmark 清单。脚本支持 `-MdOut <path>` 和 `-JsonOut <path>`，分别将对比摘要保存为 Markdown 和 JSON |
 | Benchmark | `& .\Benchmark.ps1 -Scale 2 -Backends anime4kcpp,realcugan,ncnn`。输出 CSV、Markdown、对比清单和每次尝试的日志。Magpie 需显式传入 `-IncludeMagpie` |
 | ModelManager | GUI 的「权重/模型管理」入口，或在 PowerShell 7 中 `. .\ModelManager.ps1` 后使用 `Get-IUKModelStatus` / `Install-IUKModel`。脚本支持 `-MdOut <path>`，用于保存模型状态报告。有固定 SHA-256 的模型校验通过后才安装，需手动下载的条目展示来源和许可 |
 

@@ -4,7 +4,8 @@ param(
     [string]$ManifestPath,
     [switch]$TestMode,
     [string]$MdOut,
-    [string]$CsvOut = ''
+    [string]$CsvOut = '',
+    [string]$JsonOut = ''
 )
 
 function Initialize-IUKComparatorTypes {
@@ -310,7 +311,8 @@ function Show-IUKComparatorWindow {
         [string]$ManifestPath,
         [switch]$TestMode,
         [string]$MdOut,
-        [string]$CsvOut = ''
+        [string]$CsvOut = '',
+        [string]$JsonOut = ''
     )
 
     Initialize-IUKComparatorTypes
@@ -466,12 +468,15 @@ function Show-IUKComparatorWindow {
             }
         }
 
+        if ($CsvOut -or $JsonOut) {
+            $comparisonResults = @(if ($ManifestPath) { $manifestEntries } else { $items })
+        }
+
         if ($CsvOut) {
             try {
                 $csvPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CsvOut)
                 [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($csvPath))
 
-                $comparisonResults = @(if ($ManifestPath) { $manifestEntries } else { $items })
                 $columns = $comparisonResults | ForEach-Object { $_.PSObject.Properties.Name } | Select-Object -Unique
                 $comparisonResults | ForEach-Object {
                     $row = [ordered]@{}
@@ -493,6 +498,31 @@ function Show-IUKComparatorWindow {
             }
         }
 
+        if ($JsonOut) {
+            try {
+                $provider = $null
+                $drive = $null
+                $jsonPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
+                    $JsonOut, [ref]$provider, [ref]$drive
+                )
+                if ($provider.Name -ne 'FileSystem' -or -not [IO.Path]::GetFileName($jsonPath)) {
+                    throw 'Specify a file path in the FileSystem provider.'
+                }
+                [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($jsonPath))
+                $payload = [ordered]@{
+                    mode = if ($ManifestPath) { 'manifest' } else { 'direct' }
+                    manifestPath = if ($ManifestPath) { $ManifestPath } else { $null }
+                    originalPath = if (-not $ManifestPath -and $OriginalPath -and $original) { $original.FullName } else { $null }
+                    count = @($comparisonResults).Count
+                    items = $comparisonResults
+                }
+                $json = ConvertTo-Json -InputObject $payload -Depth 6 -ErrorAction Stop
+                [IO.File]::WriteAllText($jsonPath, $json, [System.Text.UTF8Encoding]::new($false))
+            } catch {
+                Write-Warning "Unable to write comparison summary '$JsonOut': $($_.Exception.GetBaseException().Message)"
+            }
+        }
+
         if ($TestMode) {
             $handedOff = $true
             return [pscustomobject]@{
@@ -509,9 +539,9 @@ function Show-IUKComparatorWindow {
 
 if ($MyInvocation.InvocationName -ne '.') {
     if ($TestMode) {
-        $window = Show-IUKComparatorWindow -OriginalPath $OriginalPath -ResultPaths $ResultPaths -ManifestPath $ManifestPath -TestMode -MdOut $MdOut -CsvOut $CsvOut
+        $window = Show-IUKComparatorWindow -OriginalPath $OriginalPath -ResultPaths $ResultPaths -ManifestPath $ManifestPath -TestMode -MdOut $MdOut -CsvOut $CsvOut -JsonOut $JsonOut
         $window.Form.Dispose()
     } else {
-        Show-IUKComparatorWindow -OriginalPath $OriginalPath -ResultPaths $ResultPaths -ManifestPath $ManifestPath -MdOut $MdOut -CsvOut $CsvOut
+        Show-IUKComparatorWindow -OriginalPath $OriginalPath -ResultPaths $ResultPaths -ManifestPath $ManifestPath -MdOut $MdOut -CsvOut $CsvOut -JsonOut $JsonOut
     }
 }
