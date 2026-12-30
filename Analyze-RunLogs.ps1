@@ -8,7 +8,8 @@ param(
     [string]$MdOut = '',
     [switch]$Json,
     [double]$MaxFailureRatePct = 100.0,
-    [string]$CsvOut = ''
+    [string]$CsvOut = '',
+    [string]$JsonOut = ''
 )
 
 . (Join-Path $PSScriptRoot 'src/LogAnalyzer.ps1')
@@ -52,8 +53,26 @@ if ($CsvOut) {
     }
 }
 
+if ($Json -or $JsonOut) {
+    $jsonText = $summary | ConvertTo-Json -Depth 4
+}
+
+if ($JsonOut) {
+    try {
+        $jsonPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($JsonOut)
+        $jsonParent = [System.IO.Path]::GetDirectoryName($jsonPath)
+        if ($jsonParent) {
+            [void][System.IO.Directory]::CreateDirectory($jsonParent)
+        }
+
+        [System.IO.File]::WriteAllText($jsonPath, $jsonText, [System.Text.UTF8Encoding]::new($false))
+    } catch {
+        Write-Error -ErrorRecord $_ -ErrorAction Continue
+    }
+}
+
 if ($Json) {
-    $summary | ConvertTo-Json -Depth 4
+    $jsonText
 } else {
     $markdown
 }
